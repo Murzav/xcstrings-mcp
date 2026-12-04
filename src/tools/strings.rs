@@ -6,7 +6,7 @@ use tokio::sync::Mutex;
 
 use crate::error::XcStringsError;
 use crate::io::FileStore;
-use crate::model::xcstrings::OrderedMap;
+use crate::model::xcstrings::{MigrationExtractionState, OrderedMap};
 use crate::service::migrate::{self, LocaleImportStats, ParsedLocaleData};
 use crate::service::strings_parser::{
     DiscoveredStringsFile, StringsFileType, decode_strings_content, discover_strings_files,
@@ -35,6 +35,11 @@ pub(crate) struct ImportStringsParams {
     /// Preview without writing
     #[serde(default)]
     pub dry_run: bool,
+    /// extractionState for keys created by this import. "manual" is required
+    /// for Xcode string symbol generation. Keys already in output_path keep
+    /// their state.
+    #[serde(default)]
+    pub extraction_state: MigrationExtractionState,
 }
 
 #[derive(Debug, Serialize)]
@@ -46,6 +51,7 @@ struct ImportStringsResult {
     plural_keys: usize,
     warnings: Vec<String>,
     dry_run: bool,
+    extraction_state: MigrationExtractionState,
 }
 
 pub(crate) async fn handle_import_strings(
@@ -162,8 +168,12 @@ pub(crate) async fn handle_import_strings(
     };
 
     // 5. Build xcstrings from legacy data
-    let result =
-        migrate::build_xcstrings_from_legacy(&params.source_language, &locale_data, existing)?;
+    let result = migrate::build_xcstrings_from_legacy_with_state(
+        &params.source_language,
+        &locale_data,
+        existing,
+        params.extraction_state,
+    )?;
 
     // Combine warnings from file parsing with warnings from conversion
     let mut all_warnings = warnings;
@@ -184,6 +194,7 @@ pub(crate) async fn handle_import_strings(
             plural_keys,
             warnings: all_warnings,
             dry_run: true,
+            extraction_state: params.extraction_state,
         };
         return Ok(serde_json::to_value(result)?);
     }
@@ -218,9 +229,14 @@ pub(crate) async fn handle_import_strings(
         plural_keys,
         warnings: all_warnings,
         dry_run: false,
+        extraction_state: params.extraction_state,
     };
     Ok(serde_json::to_value(result)?)
 }
+
+#[cfg(test)]
+#[path = "strings_extraction_state_tests.rs"]
+mod extraction_state_tests;
 
 #[cfg(test)]
 mod tests {
@@ -254,6 +270,7 @@ mod tests {
             source_language: "en".to_string(),
             output_path: "/proj/Localizable.xcstrings".to_string(),
             dry_run: false,
+            extraction_state: Default::default(),
         };
 
         let result = handle_import_strings(&store, &cache, &write_lock, params)
@@ -288,6 +305,7 @@ mod tests {
             source_language: "en".to_string(),
             output_path: "/proj/Localizable.xcstrings".to_string(),
             dry_run: false,
+            extraction_state: Default::default(),
         };
 
         let result = handle_import_strings(&store, &cache, &write_lock, params)
@@ -316,6 +334,7 @@ mod tests {
             source_language: "en".to_string(),
             output_path: "/proj/Localizable.xcstrings".to_string(),
             dry_run: false,
+            extraction_state: Default::default(),
         };
 
         let result = handle_import_strings(&store, &cache, &write_lock, params)
@@ -344,6 +363,7 @@ mod tests {
             source_language: "en".to_string(),
             output_path: "/proj/Localizable.xcstrings".to_string(),
             dry_run: false,
+            extraction_state: Default::default(),
         };
 
         handle_import_strings(&store, &cache, &write_lock, params)
@@ -375,6 +395,7 @@ mod tests {
             source_language: "en".to_string(),
             output_path: "/proj/Localizable.xcstrings".to_string(),
             dry_run: false,
+            extraction_state: Default::default(),
         };
 
         let result = handle_import_strings(&store, &cache, &write_lock, params)
@@ -399,6 +420,7 @@ mod tests {
             source_language: "en".to_string(),
             output_path: "/proj/Localizable.xcstrings".to_string(),
             dry_run: true,
+            extraction_state: Default::default(),
         };
 
         let result = handle_import_strings(&store, &cache, &write_lock, params)
@@ -425,6 +447,7 @@ mod tests {
             source_language: "en".to_string(),
             output_path: "/proj/output.json".to_string(),
             dry_run: false,
+            extraction_state: Default::default(),
         };
 
         let result = handle_import_strings(&store, &cache, &write_lock, params).await;
@@ -444,6 +467,7 @@ mod tests {
             source_language: "en".to_string(),
             output_path: "/proj/Localizable.xcstrings".to_string(),
             dry_run: false,
+            extraction_state: Default::default(),
         };
 
         let result = handle_import_strings(&store, &cache, &write_lock, params).await;
@@ -486,6 +510,7 @@ mod tests {
             source_language: "en".to_string(),
             output_path: "/proj/Localizable.xcstrings".to_string(),
             dry_run: false,
+            extraction_state: Default::default(),
         };
 
         let result = handle_import_strings(&store, &cache, &write_lock, params)
@@ -517,6 +542,7 @@ mod tests {
             source_language: "en".to_string(),
             output_path: "/out.xcstrings".to_string(),
             dry_run: false,
+            extraction_state: Default::default(),
         };
 
         let result = handle_import_strings(&store, &cache, &write_lock, params).await;
@@ -545,6 +571,7 @@ mod tests {
             source_language: "en".to_string(),
             output_path: "/proj/Localizable.xcstrings".to_string(),
             dry_run: false,
+            extraction_state: Default::default(),
         };
 
         let result = handle_import_strings(&store, &cache, &write_lock, params)

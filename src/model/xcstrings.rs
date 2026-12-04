@@ -105,6 +105,29 @@ pub enum ExtractionState {
     Unknown(String),
 }
 
+/// `extractionState` written for keys created by legacy `.strings` /
+/// `.stringsdict` migration. Keys that already exist in the output catalog
+/// keep their current state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MigrationExtractionState {
+    /// Mark keys as migrated from legacy files (the default).
+    #[default]
+    Migrated,
+    /// Mark keys as manually managed. Xcode string symbol generation only
+    /// emits symbols for manual keys, and Xcode never marks them stale.
+    Manual,
+}
+
+impl From<MigrationExtractionState> for ExtractionState {
+    fn from(state: MigrationExtractionState) -> Self {
+        match state {
+            MigrationExtractionState::Migrated => Self::Migrated,
+            MigrationExtractionState::Manual => Self::Manual,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum TranslationState {
@@ -172,6 +195,59 @@ mod tests {
         );
         let serialized = serde_json::to_string(&state).unwrap();
         assert_eq!(serialized, json);
+    }
+
+    #[test]
+    fn migration_extraction_state_wire_values_are_snake_case() {
+        let accepted = ["\"migrated\"", "\"manual\""]
+            .map(|json| serde_json::from_str::<MigrationExtractionState>(json).unwrap());
+        let written = [
+            MigrationExtractionState::Migrated,
+            MigrationExtractionState::Manual,
+        ]
+        .map(|state| serde_json::to_string(&state).unwrap());
+
+        assert_eq!(
+            accepted,
+            [
+                MigrationExtractionState::Migrated,
+                MigrationExtractionState::Manual
+            ]
+        );
+        assert_eq!(written, ["\"migrated\"", "\"manual\""]);
+        assert_eq!(
+            MigrationExtractionState::default(),
+            MigrationExtractionState::Migrated
+        );
+    }
+
+    #[test]
+    fn migration_extraction_state_rejects_values_outside_the_choice() {
+        let errors = ["\"stale\"", "\"Manual\"", "\"\""].map(|json| {
+            serde_json::from_str::<MigrationExtractionState>(json)
+                .unwrap_err()
+                .to_string()
+        });
+
+        assert_eq!(
+            errors,
+            [
+                "unknown variant `stale`, expected `migrated` or `manual` at line 1 column 7",
+                "unknown variant `Manual`, expected `migrated` or `manual` at line 1 column 8",
+                "unknown variant ``, expected `migrated` or `manual` at line 1 column 2",
+            ]
+        );
+    }
+
+    #[test]
+    fn migration_extraction_state_maps_to_catalog_extraction_state() {
+        let mapped = [
+            MigrationExtractionState::Migrated,
+            MigrationExtractionState::Manual,
+        ]
+        .map(ExtractionState::from);
+
+        assert_eq!(mapped, [ExtractionState::Migrated, ExtractionState::Manual]);
     }
 
     #[test]
