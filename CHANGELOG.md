@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Added
+- Opt-in `extractionState` for migrated keys: `migrate --extraction-state manual` (CLI) and `extraction_state: "manual"` (`import_strings`) mark the keys a migration creates as `manual`, which Xcode string symbol generation requires. The default stays `migrated`, so the written catalog is unchanged. Keys already in the output catalog keep their state when merging. The CLI summary (human-readable and `--json`) and the `import_strings` result report the applied value. ([#33](https://github.com/Murzav/xcstrings-mcp/issues/33))
+
 ## [3.0.0] - 2026-09-20
 
 ### Added

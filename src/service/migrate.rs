@@ -5,7 +5,7 @@ use serde::Serialize;
 
 use crate::error::XcStringsError;
 use crate::model::xcstrings::{
-    ExtractionState, Localization, OrderedMap, PluralVariation, StringEntry, StringUnit,
+    Localization, MigrationExtractionState, OrderedMap, PluralVariation, StringEntry, StringUnit,
     Substitution, TranslationState, Variations, XcStringsFile,
 };
 use crate::service::strings_parser::StringsEntry;
@@ -139,10 +139,33 @@ fn build_stringsdict_localization(entry: &StringsdictEntry) -> Localization {
 ///
 /// `locale_data` is keyed by locale code (e.g., "en", "es").
 /// `existing` enables merge mode — new keys are added, existing keys are skipped.
+/// Created keys are marked `"extractionState": "migrated"`; see
+/// [`build_xcstrings_from_legacy_with_state`] to choose another state.
 pub fn build_xcstrings_from_legacy(
     source_language: &str,
     locale_data: &OrderedMap<String, ParsedLocaleData>,
     existing: Option<XcStringsFile>,
+) -> Result<MigrateResult, XcStringsError> {
+    build_xcstrings_from_legacy_with_state(
+        source_language,
+        locale_data,
+        existing,
+        MigrationExtractionState::Migrated,
+    )
+}
+
+/// Build XcStringsFile from pre-parsed legacy locale data, writing
+/// `extraction_state` on every key created by this run.
+///
+/// `locale_data` is keyed by locale code (e.g., "en", "es").
+/// `existing` enables merge mode — new keys are added, existing keys are skipped.
+/// The state applies only to keys created by this run: keys already present in
+/// `existing` are left untouched, including their `extractionState`.
+pub fn build_xcstrings_from_legacy_with_state(
+    source_language: &str,
+    locale_data: &OrderedMap<String, ParsedLocaleData>,
+    existing: Option<XcStringsFile>,
+    extraction_state: MigrationExtractionState,
 ) -> Result<MigrateResult, XcStringsError> {
     let mut warnings: Vec<String> = Vec::new();
 
@@ -190,7 +213,7 @@ pub fn build_xcstrings_from_legacy(
         strings.insert(
             entry.key.clone(),
             StringEntry {
-                extraction_state: Some(ExtractionState::Migrated),
+                extraction_state: Some(extraction_state.into()),
                 should_translate: true,
                 comment: entry.comment.clone(),
                 localizations: Some(localizations),
@@ -218,7 +241,7 @@ pub fn build_xcstrings_from_legacy(
         strings.insert(
             entry.key.clone(),
             StringEntry {
-                extraction_state: Some(ExtractionState::Migrated),
+                extraction_state: Some(extraction_state.into()),
                 should_translate: true,
                 comment: None,
                 localizations: Some(localizations),
@@ -266,7 +289,7 @@ pub fn build_xcstrings_from_legacy(
                 strings.insert(
                     entry.key.clone(),
                     StringEntry {
-                        extraction_state: Some(ExtractionState::Migrated),
+                        extraction_state: Some(extraction_state.into()),
                         should_translate: true,
                         comment: None,
                         localizations: Some(localizations),
@@ -327,7 +350,7 @@ pub fn build_xcstrings_from_legacy(
                 strings.insert(
                     entry.key.clone(),
                     StringEntry {
-                        extraction_state: Some(ExtractionState::Migrated),
+                        extraction_state: Some(extraction_state.into()),
                         should_translate: true,
                         comment: None,
                         localizations: Some(localizations),
@@ -392,6 +415,10 @@ pub fn build_xcstrings_from_legacy(
         warnings,
     })
 }
+
+#[cfg(test)]
+#[path = "migrate_extraction_state_tests.rs"]
+mod extraction_state_tests;
 
 #[cfg(test)]
 mod tests {

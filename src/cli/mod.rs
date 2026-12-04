@@ -137,6 +137,10 @@ pub enum Command {
         /// Preview changes without writing
         #[arg(long)]
         dry_run: bool,
+        /// extractionState for keys created by this run; `manual` is required for Xcode string
+        /// symbol generation. Keys already in the output keep their state
+        #[arg(long, value_enum, default_value_t = migrate::ExtractionStateArg::Migrated)]
+        extraction_state: migrate::ExtractionStateArg,
     },
     /// Three-way semantic merge with conflict resolution and exact-byte CAS
     #[command(after_long_help = "CONCURRENCY LIMITS:
@@ -242,7 +246,16 @@ pub fn run(cmd: Command, json: bool, glossary_path: &std::path::Path) -> ExitCod
             directory,
             files,
             dry_run,
-        } => migrate::run(source_language, output, directory, files, dry_run, json),
+            extraction_state,
+        } => migrate::run(
+            source_language,
+            output,
+            directory,
+            files,
+            dry_run,
+            extraction_state,
+            json,
+        ),
         Command::Merge {
             base,
             current,

@@ -344,6 +344,15 @@ import_strings → get_plurals → get_untranslated → submit_translations
 
 Migration handles UTF-8 and UTF-16, single- and multi-variable plural rules with positional specifiers, developer comments, unquoted keys, and merging into an existing `.xcstrings`.
 
+Migrated keys get `"extractionState": "migrated"`. Xcode string symbol generation (`STRING_CATALOG_GENERATE_SYMBOLS`) only covers `manual` keys, so pass `extraction_state: "manual"` (CLI: `--extraction-state manual`) if you use generated symbols:
+```
+import_strings(directory: "./Resources", source_language: "en", output_path: "./Localizable.xcstrings", extraction_state: "manual")
+```
+
+- Only keys created by that run get the state; keys already in the output keep theirs. To switch an already-migrated catalog, delete the output and its `<catalog>.xcstrings-mcp.json` sidecar if one exists, then migrate again and run `sync_source_changes`. A leftover sidecar keeps the old tracking, so re-imported translations come back `translated` and skip review. Do this before translating: it discards everything changed since the first migration, including later translations, review approvals, authored context, comments and `generatesSymbol` flags.
+- Xcode never marks `manual` keys stale and won't adopt them as automatically extracted.
+- Symbol generation can then fail the build for keys that collide after camel-casing (`"Cancel"` / `"cancel"`), Swift-reserved keys (`"self"`, `"Type"`), and `.stringsdict` substitutions followed by a non-positional specifier such as `"%#@songs@ in %@"` ([#37](https://github.com/Murzav/xcstrings-mcp/issues/37)). Set `"generatesSymbol": false` on those keys. Run `mkdir -p <dir> && xcrun xcstringstool generate-symbols <catalog> -o <dir> -l swift` after migrating to check.
+
 ### Starting from scratch
 
 For a brand-new file:
@@ -379,7 +388,7 @@ xcstrings-mcp export --locale de -o out.xliff
 | `remove-locale <locale>` | Remove a locale |
 | `export` | Export supported Apple leaves to XLIFF 1.2; `--all` includes complete translations |
 | `import` | Atomically import one XLIFF 1.2 scope; `--original` selects an exact file original |
-| `migrate` | Migrate legacy .strings/.stringsdict |
+| `migrate` | Migrate legacy .strings/.stringsdict; `--extraction-state manual` marks created keys for Xcode string symbol generation |
 | `merge` | Three-way semantic catalog merge; dry-run by default, apply with exact fingerprints and resolutions |
 | `completions <shell>` | Generate shell completions |
 

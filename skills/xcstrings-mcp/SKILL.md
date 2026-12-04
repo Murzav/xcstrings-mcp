@@ -281,6 +281,21 @@ discover_files({"directory":"."})                        // finds .xcstrings AND
 
 Supports UTF-8 and UTF-16, merge into existing `.xcstrings`.
 
+Migrated keys default to `"extractionState": "migrated"`. Xcode string symbol generation (`STRING_CATALOG_GENERATE_SYMBOLS`) only covers `manual` keys, so if the project uses generated symbols, import with `"extraction_state":"manual"` (CLI: `migrate --extraction-state manual`):
+
+```
+→ import_strings({
+    "directory":"./Resources",
+    "source_language":"en",
+    "output_path":"Localizable.xcstrings",
+    "extraction_state":"manual"
+  })                                                   // keys created by this run become manual
+```
+
+- Only keys created by the run get the state; keys already in the output keep theirs. To switch an already-migrated catalog, delete the output and its `<catalog>.xcstrings-mcp.json` sidecar if one exists, then migrate again and run `sync_source_changes`. A leftover sidecar keeps the old tracking, so re-imported translations come back `translated` and skip review. Do this before translating: it discards everything changed since the first migration, including later translations, review approvals, authored context, comments and `generatesSymbol` flags.
+- Xcode never marks `manual` keys stale and won't adopt them as automatically extracted.
+- Symbol generation can then fail the build for keys that collide after camel-casing (`Cancel`/`cancel`), Swift-reserved keys (`self`, `Type`), and `.stringsdict` substitutions followed by a non-positional specifier like `%#@songs@ in %@` (see #37). Set `"generatesSymbol": false` on those keys, and run `mkdir -p <dir> && xcrun xcstringstool generate-symbols <catalog> -o <dir> -l swift` after migrating to check.
+
 ### Export for external translators (XLIFF)
 
 Synchronize source tracking before exporting. Save the returned `source_versions` map together with the XML; it belongs to this catalog identity and this export. Import requires that captured map, including every imported key. Never replace old tokens with current ones to force outdated work through. CLI export also writes a `.source-versions.json` companion; CLI import requires `--source-versions PATH`.
