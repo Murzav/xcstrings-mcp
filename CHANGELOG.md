@@ -6,8 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [3.1.0] - 2026-12-04
+
 ### Added
 - Opt-in `extractionState` for migrated keys: `migrate --extraction-state manual` (CLI) and `extraction_state: "manual"` (`import_strings`) mark the keys a migration creates as `manual`, which Xcode string symbol generation requires. The default stays `migrated`, so the written catalog is unchanged. Keys already in the output catalog keep their state when merging. The CLI summary (human-readable and `--json`) and the `import_strings` result report the applied value. ([#33](https://github.com/Murzav/xcstrings-mcp/issues/33))
+
+### Changed
+- `merge_xcstrings` `outputSchema` now lists the always-present nullable fields (`output_path`, `expected_fingerprints`, `output_before`, conflict `key`/`locale`/`field`, `fingerprint`, `output`) as required, following the rmcp and schemars updates. The tool output itself is unchanged.
+
+### Security
+- Dependency updates (rmcp 3.11, tokio 1.54) clear RUSTSEC-2026-0386, RUSTSEC-2026-0457, RUSTSEC-2026-0461 and RUSTSEC-2026-0462 reported by `cargo deny`. ([#35](https://github.com/Murzav/xcstrings-mcp/pull/35))
 
 ## [3.0.0] - 2026-09-20
 
