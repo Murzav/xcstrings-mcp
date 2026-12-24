@@ -13,9 +13,7 @@ use crate::model::xliff::XliffSkippedKey;
 use crate::tools::parse::CachedFile;
 use crate::tools::{FileCache, mcp_log};
 use crate::workflow_operation::CatalogSnapshot;
-use crate::xliff_operation::{
-    ImportOptions, execute_import, prepare_export, resolve_export_destination,
-};
+use crate::xliff_operation::{ImportOptions, execute_import, prepare_export, save_export_xliff};
 
 fn default_true() -> bool {
     true
@@ -80,14 +78,7 @@ pub(crate) async fn handle_export_xliff(
     )?;
     let count = prepared.exported_count;
 
-    let output_path =
-        resolve_export_destination(store, &path, &PathBuf::from(&params.output_path))?;
-    let expected = if store.exists(&output_path) {
-        Some(store.read_bytes(&output_path)?)
-    } else {
-        None
-    };
-    store.write_if_matches(&output_path, expected.as_deref(), &prepared.xml)?;
+    save_export_xliff(store, &snapshot, &prepared, Path::new(&params.output_path))?;
 
     mcp_log(&format!("Exported {count} translation leaves to XLIFF"));
 

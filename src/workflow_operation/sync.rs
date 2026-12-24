@@ -89,6 +89,10 @@ pub fn synchronize(
     if request.dry_run {
         return Ok(result);
     }
+    if catalog_content.is_some() {
+        store.check_replaceable(&snapshot.identity)?;
+    }
+    store.check_replaceable(&snapshot.workflow_path)?;
     let written_bytes = match catalog_content {
         Some(content) => {
             let bytes = snapshot.commit_catalog(store, content)?;

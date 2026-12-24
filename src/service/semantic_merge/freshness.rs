@@ -56,7 +56,9 @@ pub(super) fn invalidate_outdated(
         {
             continue;
         }
-        let source = merged_source.and_then(typed);
+        // The entry is changed below, so its source is kept as a copy.
+        let merged_source = merged_source.cloned();
+        let source = merged_source.as_ref().and_then(typed);
         let Some(locales) = entry
             .get_mut("localizations")
             .and_then(Value::as_object_mut)
@@ -70,6 +72,16 @@ pub(super) fn invalidate_outdated(
             let Some(target) = typed(node) else {
                 continue;
             };
+            if string_set_outdated(node, &inputs, merged_source.as_ref(), &language, locale)
+                && let Some(state) = node.pointer_mut("/stringSet/state")
+            {
+                *state = Value::String("needs_review".into());
+                invalidated.push(TranslationDestination {
+                    key: key.clone(),
+                    locale: locale.clone(),
+                    path: Vec::new(),
+                });
+            }
             let sides = inputs.map(|input| input.map(|entry| side(entry, &language, locale)));
             for leaf in collect_leaves(&target).leaves {
                 if ready(&leaf.unit.state)
@@ -87,6 +99,50 @@ pub(super) fn invalidate_outdated(
         }
     }
     invalidated
+}
+
+/// A String Set is unknown data to the model, so it has no leaves. The rule for it
+/// is the one of `made_for`, applied to the set as a whole.
+fn string_set_outdated(
+    merged: &Value,
+    inputs: &[Option<&Value>; 3],
+    source: Option<&Value>,
+    language: &str,
+    locale: &str,
+) -> bool {
+    let Some(set) = merged.get("stringSet") else {
+        return false;
+    };
+    let state = set
+        .get("state")
+        .and_then(|state| serde_json::from_value(state.clone()).ok());
+    if !state.is_some_and(|state| ready(&state)) {
+        return false;
+    }
+    // Only the phrases of a source matter, not its state.
+    let phrases = |source: Option<&Value>| {
+        let source = source?;
+        Some(
+            source
+                .pointer("/stringSet/values")
+                .unwrap_or(source)
+                .clone(),
+        )
+    };
+    let expected = phrases(source);
+    let holds = |entry: &&Value| {
+        localization(entry, locale).and_then(|node| node.get("stringSet")) == Some(set)
+    };
+    let same_source = |entry: &Value| phrases(localization(entry, language)) == expected;
+    let [base, current, incoming] = *inputs;
+    !match base.filter(holds) {
+        Some(base) => same_source(base),
+        None => [current, incoming]
+            .into_iter()
+            .flatten()
+            .filter(holds)
+            .any(same_source),
+    }
 }
 
 fn localization<'a>(entry: &'a Value, locale: &str) -> Option<&'a Value> {

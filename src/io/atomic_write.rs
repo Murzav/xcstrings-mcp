@@ -248,7 +248,9 @@ fn compare_expected(target: &Path, expected: ExpectedContent<'_>) -> Result<(), 
 ///
 /// A rename needs write access to the directory only, so without this check it
 /// would replace a file the user is not allowed to modify.
-fn writable_target_permissions(target: &Path) -> Result<Option<fs::Permissions>, XcStringsError> {
+pub(super) fn writable_target_permissions(
+    target: &Path,
+) -> Result<Option<fs::Permissions>, XcStringsError> {
     let permissions = match fs::metadata(target) {
         Ok(metadata) => metadata.permissions(),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),

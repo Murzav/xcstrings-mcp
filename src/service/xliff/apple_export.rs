@@ -1,4 +1,6 @@
-use super::{apple_id, apple_source::export_source_text, apple_substitutions};
+use super::{
+    apple_id, apple_locale::catalog_locale, apple_source::export_source_text, apple_substitutions,
+};
 use crate::{
     error::XcStringsError,
     model::{
@@ -57,6 +59,10 @@ pub fn export_supported(
     if locale.trim().is_empty() {
         return Err(XcStringsError::XliffFormat("target locale is empty".into()));
     }
+    // Import finds a locale under another spelling. Without the same lookup here,
+    // the file would show an existing translation as missing.
+    let locale = catalog_locale(file, locale)?;
+    let locale = locale.as_str();
     for value in [locale, original, file.source_language.as_str()] {
         valid_xml(value).map_err(XcStringsError::XliffFormat)?;
     }

@@ -66,6 +66,17 @@ pub fn add_locale(file: &mut XcStringsFile, locale: &str) -> Result<usize, XcStr
     if contains_locale(file, locale) {
         return Err(XcStringsError::LocaleAlreadyExists(locale.into()));
     }
+    // Language tags ignore case: `pt-br` beside `pt-BR` would be the same language twice.
+    let existing = file
+        .strings
+        .values()
+        .filter_map(|entry| entry.localizations.as_ref())
+        .flat_map(|locales| locales.keys())
+        .chain([&file.source_language])
+        .find(|existing| existing.eq_ignore_ascii_case(locale));
+    if let Some(existing) = existing {
+        return Err(XcStringsError::LocaleAlreadyExists(existing.clone()));
+    }
 
     // Prepare every shape before mutating, so unsupported entries cannot leave a partial locale.
     let prepared: Vec<_> = file

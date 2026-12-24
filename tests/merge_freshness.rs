@@ -302,3 +302,62 @@ fn resolved_source_conflict_demotes_translations_of_the_losing_text() {
     assert_eq!(demoted(&kept).len(), 0);
     assert_eq!(demoted(&replaced), [json!(["de", []])]);
 }
+
+fn string_set(state: &str, phrase: &str) -> Value {
+    json!({"stringSet": {"state": state, "values": [phrase]}})
+}
+
+#[test]
+fn string_set_of_a_replaced_source_becomes_a_draft() {
+    let old = || string_set("translated", "Start");
+    let new = || string_set("translated", "Begin");
+    let german = || string_set("translated", "Los");
+    let cases = [
+        // Incoming changes the source and leaves the German phrases as they were.
+        (
+            json!({"en": new(), "de": german()}),
+            vec![json!(["de", []])],
+        ),
+        // It changes both, so the new phrases belong to the new source.
+        (
+            json!({"en": new(), "de": string_set("translated", "Beginne")}),
+            vec![],
+        ),
+        // Only the translation changes.
+        (
+            json!({"en": old(), "de": string_set("translated", "Starte")}),
+            vec![],
+        ),
+        // A draft needs no reset.
+        (
+            json!({"en": new(), "de": string_set("needs_review", "Los")}),
+            vec![],
+        ),
+    ];
+    for (changed, expected) in cases {
+        let base = entry(json!({"en": old(), "de": german()}));
+        let changed = entry(changed);
+        for prepared in [merge(&base, &changed, &base), merge(&base, &base, &changed)] {
+            assert_eq!(demoted(&prepared), expected, "{changed}");
+        }
+    }
+}
+
+#[test]
+fn demoted_string_set_keeps_its_phrases() {
+    let base = entry(json!({
+        "en": string_set("translated", "Start"),
+        "de": string_set("translated", "Los"),
+    }));
+    let current = entry(json!({
+        "en": string_set("translated", "Begin"),
+        "de": string_set("translated", "Los"),
+    }));
+
+    let prepared = merge(&base, &current, &base);
+
+    assert_eq!(
+        merged_entry(&prepared)["localizations"]["de"],
+        string_set("needs_review", "Los")
+    );
+}

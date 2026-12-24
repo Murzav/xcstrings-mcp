@@ -196,6 +196,10 @@ impl FileStore for FsFileStore {
         Ok(())
     }
 
+    fn check_replaceable(&self, path: &Path) -> Result<(), XcStringsError> {
+        atomic_write::writable_target_permissions(path).map(drop)
+    }
+
     fn write(&self, path: &Path, content: &str) -> Result<(), XcStringsError> {
         let canonical = self.validate_path(path)?;
         self.check_writable_size(&canonical, content)?;

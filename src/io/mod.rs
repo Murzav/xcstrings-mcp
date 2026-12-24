@@ -29,6 +29,12 @@ pub trait FileStore: Send + Sync {
         let _ = (path, content);
         Ok(())
     }
+    /// Refuse a target that exists and may not be modified, so that an operation
+    /// on several files can stop before its first write.
+    fn check_replaceable(&self, path: &Path) -> Result<(), XcStringsError> {
+        let _ = path;
+        Ok(())
+    }
     fn write(&self, path: &Path, content: &str) -> Result<(), XcStringsError>;
     /// Atomically write only if the target still contains `expected` bytes.
     /// `None` means that no filesystem entry may exist at the target, including

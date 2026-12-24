@@ -227,3 +227,38 @@ async fn export_reports_keys_left_out_of_the_file() {
     let versions = result["source_versions"].as_object().unwrap();
     assert_eq!(versions.keys().collect::<Vec<_>>(), ["good"]);
 }
+
+/// The CLI leaves a version map beside its export. It certifies that file only.
+#[tokio::test]
+async fn export_empties_the_version_map_of_the_file_it_replaces() {
+    let store = MemoryStore::new();
+    store.add_file("/test/file.xcstrings", SIMPLE_FIXTURE);
+    store.add_file("/test/de.xliff", "old xml");
+    store.add_file(
+        "/test/de.xliff.source-versions.json",
+        r#"{"greeting":"old"}"#,
+    );
+    store.add_file("/test/fr.xliff.source-versions.json", "other export");
+    let params = ExportXliffParams {
+        original: None,
+        file_path: Some("/test/file.xcstrings".into()),
+        locale: "de".into(),
+        output_path: "/test/de.xliff".into(),
+        untranslated_only: false,
+    };
+
+    handle_export_xliff(&store, &Mutex::new(FileCache::new()), params)
+        .await
+        .unwrap();
+
+    let content = |name: &str| store.get_content(&Path::new("/test").join(name));
+    assert!(content("de.xliff").unwrap().starts_with("<?xml"));
+    assert_eq!(
+        content("de.xliff.source-versions.json").as_deref(),
+        Some("{}\n")
+    );
+    assert_eq!(
+        content("fr.xliff.source-versions.json").as_deref(),
+        Some("other export")
+    );
+}
