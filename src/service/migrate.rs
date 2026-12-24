@@ -9,8 +9,9 @@ use crate::model::xcstrings::{
 };
 use crate::service::strings_parser::StringsEntry;
 use crate::service::stringsdict_parser::StringsdictEntry;
-use stringsdict::ExpansionBudget;
+use plurals::PluralConverter;
 
+mod plurals;
 mod sources;
 mod stringsdict;
 mod tables;
@@ -100,8 +101,6 @@ pub fn build_xcstrings_from_legacy_with_state(
     // counters or the warnings either: drop them before anything is built.
     let mut skipped: HashSet<&str> = HashSet::new();
     let mut created_plurals: HashSet<&str> = HashSet::new();
-    let mut substituted: HashSet<&str> = HashSet::new();
-    let mut budget = ExpansionBudget::new();
     let mut created: OrderedMap<&str, CreatedEntries<'_>> =
         OrderedMap::with_capacity(locale_data.len());
     for (locale, data) in locale_data {
@@ -122,15 +121,17 @@ pub fn build_xcstrings_from_legacy_with_state(
             if is_new(&entry.key) {
                 entries.stringsdict.push(entry);
                 created_plurals.insert(&entry.key);
-                if !stringsdict::fits_plain_variations(entry) {
-                    substituted.insert(&entry.key);
-                }
             } else {
                 skipped.insert(&entry.key);
             }
         }
         created.insert(locale, entries);
     }
+    let mut plurals = PluralConverter::new(
+        created
+            .values()
+            .flat_map(|entries| entries.stringsdict.iter().copied()),
+    );
 
     // Step 5: Build XcStringsFile from source locale first
     let mut strings: OrderedMap<String, StringEntry> = OrderedMap::new();
@@ -187,13 +188,7 @@ pub fn build_xcstrings_from_legacy_with_state(
         let mut localizations = OrderedMap::new();
         localizations.insert(
             source_language.to_owned(),
-            convert_plural(
-                entry,
-                source_language,
-                &substituted,
-                &mut budget,
-                &mut warnings,
-            )?,
+            plurals.convert_source(entry, source_language, &mut warnings)?,
         );
 
         if !plural_entries.insert(&entry.key) {
@@ -334,7 +329,7 @@ pub fn build_xcstrings_from_legacy_with_state(
                 .get_or_insert_with(OrderedMap::new);
             localizations.insert(
                 locale.to_owned(),
-                convert_plural(entry, locale, &substituted, &mut budget, &mut warnings)?,
+                plurals.convert_translation(entry, locale, &mut warnings)?,
             );
         }
     }
@@ -395,30 +390,6 @@ impl CreatedEntries<'_> {
             .filter(move |key| !plain.insert(*key))
             .chain(plurals.filter(move |key| !plural.insert(*key)))
     }
-}
-
-fn convert_plural(
-    entry: &StringsdictEntry,
-    locale: &str,
-    substituted: &HashSet<&str>,
-    budget: &mut ExpansionBudget,
-    warnings: &mut Vec<String>,
-) -> Result<Localization, XcStringsError> {
-    let plain_variations = !substituted.contains(entry.key.as_str());
-    let converted = stringsdict::convert_entry(entry, plain_variations, budget)?;
-    for variable in &converted.undefined_variables {
-        warnings.push(format!(
-            "key '{}' in locale '{locale}' refers to '{variable}', which is not a plural rule",
-            entry.key
-        ));
-    }
-    for variable in &converted.unused_variables {
-        warnings.push(format!(
-            "key '{}' in locale '{locale}' never uses plural variable '{variable}', left out",
-            entry.key
-        ));
-    }
-    Ok(converted.localization)
 }
 
 #[cfg(test)]
