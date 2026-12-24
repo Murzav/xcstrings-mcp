@@ -21,6 +21,11 @@ pub fn validate_catalog(
     locale: Option<&str>,
 ) -> Result<ValidationOutput, XcStringsError> {
     use crate::model::workflow::SourceFreshness;
+    if let Some(locale) = locale
+        && !crate::service::locale::contains_locale(&snapshot.catalog, locale)
+    {
+        return Err(XcStringsError::LocaleNotFound(locale.into()));
+    }
     let view = snapshot.view()?;
     Ok(ValidationOutput {
         reports: crate::service::file_validator::validate_file(&view.effective_catalog, locale),
