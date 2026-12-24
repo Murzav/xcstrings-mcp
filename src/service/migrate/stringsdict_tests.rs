@@ -362,26 +362,30 @@ fn substitution_limit_is_256_per_entry() {
     assert_eq!((at_limit, over_limit), (256, true));
 }
 
-/// Two placements of a form that is 4 bytes long: 2 * (4 + 128) = 264.
-const TWO_PLACEMENTS_SIZE: usize = 264;
+/// Two placements, each copying a name (5 bytes), a specifier (3) and a form (7):
+/// 2 * (5 + 3 + 7 + 3 * 128) = 798.
+const TWO_PLACEMENTS_SIZE: usize = 798;
+
+fn two_placements() -> StringsdictEntry {
+    entry("%#@songs@ %#@songs@", &[("songs", "lld", "%lld ab")])
+}
 
 #[test]
-fn expansion_budget_counts_every_copy_of_a_form() {
-    let twice = entry("%#@n@ %#@n@", &[("n", "d", "%d a")]);
+fn expansion_budget_counts_every_copied_text() {
     let left_after = |available: usize| {
         let mut budget = ExpansionBudget(available);
-        let converted = convert_entry(&twice, true, &mut budget).is_ok();
+        let converted = convert_entry(&two_placements(), true, &mut budget).is_ok();
         (converted, budget.0)
     };
 
     assert_eq!(left_after(TWO_PLACEMENTS_SIZE + 1), (true, 1));
     assert_eq!(left_after(TWO_PLACEMENTS_SIZE), (true, 0));
-    assert_eq!(left_after(TWO_PLACEMENTS_SIZE - 1), (false, 263));
+    assert_eq!(left_after(TWO_PLACEMENTS_SIZE - 1), (false, 797));
 }
 
 #[test]
 fn expansion_budget_is_shared_by_the_entries_of_a_run() {
-    let twice = entry("%#@n@ %#@n@", &[("n", "d", "%d a")]);
+    let twice = two_placements();
     let mut budget = ExpansionBudget(TWO_PLACEMENTS_SIZE);
 
     let first = convert_entry(&twice, true, &mut budget).is_ok();

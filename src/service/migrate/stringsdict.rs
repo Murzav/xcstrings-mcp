@@ -29,8 +29,8 @@ const MAX_PLACEMENTS: usize = 256;
 /// variable, so a file within the read limit could otherwise grow 256-fold.
 const MAX_EXPANSION: usize = 64 * 1024 * 1024;
 
-/// Approximate size of a written plural form besides its text.
-const FORM_OVERHEAD: usize = 128;
+/// Approximate size of what the catalog writes around each text.
+const TEXT_OVERHEAD: usize = 128;
 
 /// The part of [`MAX_EXPANSION`] still unused, shared by all entries of a run.
 pub(super) struct ExpansionBudget(usize);
@@ -40,18 +40,23 @@ impl ExpansionBudget {
         Self(MAX_EXPANSION)
     }
 
+    /// Charge every string that is copied per placement, before copying it.
     fn charge(
         &mut self,
         entry: &StringsdictEntry,
-        placements: &Placements<'_>,
+        placed: &IndexSet<(&str, u32)>,
     ) -> Result<(), XcStringsError> {
-        let size = placements
-            .names
-            .keys()
-            .filter_map(|&(name, _)| entry.variables.get(name))
-            .flat_map(|variable| variable.forms.values())
-            .fold(0_usize, |size, form| {
-                size.saturating_add(form.len().saturating_add(FORM_OVERHEAD))
+        let size = placed
+            .iter()
+            .filter_map(|&(name, _)| Some((name, entry.variables.get(name)?)))
+            .flat_map(|(name, variable)| {
+                [name, &variable.format_specifier]
+                    .into_iter()
+                    .chain(variable.forms.values().map(String::as_str))
+            })
+            .fold(0_usize, |size, text| {
+                size.saturating_add(text.len())
+                    .saturating_add(TEXT_OVERHEAD)
             });
         self.0 = self.0.checked_sub(size).ok_or_else(|| {
             XcStringsError::StringsdictParse(format!(
@@ -119,8 +124,7 @@ pub(super) fn convert_entry(
         });
     }
 
-    let placements = Placements::collect(entry)?;
-    budget.charge(entry, &placements)?;
+    let placements = Placements::collect(entry, budget)?;
     let substitutions: OrderedMap<String, Substitution> = placements
         .names
         .iter()
@@ -189,7 +193,10 @@ struct Placements<'a> {
 
 impl<'a> Placements<'a> {
     /// Follow every reference from the format key through the plural forms.
-    fn collect(entry: &'a StringsdictEntry) -> Result<Self, XcStringsError> {
+    fn collect(
+        entry: &'a StringsdictEntry,
+        budget: &mut ExpansionBudget,
+    ) -> Result<Self, XcStringsError> {
         let mut placed: IndexSet<(&'a str, u32)> = IndexSet::new();
         let mut undefined: IndexSet<&'a str> = IndexSet::new();
         let mut visit = |placed: &mut IndexSet<(&'a str, u32)>, text: &'a str, first: u32| {
@@ -222,6 +229,8 @@ impl<'a> Placements<'a> {
             }
             next += 1;
         }
+
+        budget.charge(entry, &placed)?;
 
         // Names must not depend on word order, which differs between locales:
         // the lowest argument keeps the variable's name, others get a suffix.
