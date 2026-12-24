@@ -1,8 +1,10 @@
 //! Compare one catalog leaf, whose arguments may be shared with other leaves.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use super::comparison::{
-    ArgumentType, FormatOccurrence, LogicalFormat, append_analysis_problems, compare_in_scope,
-    logical_arguments,
+    ArgumentType, FormatOccurrence, LogicalFormat, append_analysis_problems, argument_type,
+    compare_in_scope, logical_arguments,
 };
 use super::placeholders::compare_substitution_placeholders;
 use super::{FormatComparison, FormatComparisonIssue, analyze_format};
@@ -45,6 +47,7 @@ pub(crate) struct LeafText<'a> {
 
 /// The forms, expanded, of a substitution that a text references.
 pub(crate) struct ReferencedForms {
+    pub name: String,
     pub position: u32,
     pub texts: Vec<String>,
 }
@@ -64,28 +67,10 @@ pub(crate) fn compare_leaf_texts(
         }
     }
     let mut comparison = compare_in_scope(&source.expanded, &target.expanded, scope);
-    if comparison.errors.is_empty()
-        && target.substitutions.is_empty()
-        && let Some(position) = argument_shown_only_by_forms(source, target, scope)
-    {
-        comparison.errors.push(FormatComparisonIssue {
-            code: "format_specifier_count_mismatch",
-            message: format!(
-                "format specifier count mismatch: translation is missing argument {position}, \
-                 which the source shows in its substitution"
-            ),
-        });
+    if scope == FormatScope::Parent && !share_substitution(source, target) {
+        compare_all_arguments(source, target, &mut comparison);
     }
     if comparison.errors.is_empty() {
-        return comparison;
-    }
-    // Where only one side has substitutions, their forms may show the other arguments.
-    if (source.substitutions.is_empty() || target.substitutions.is_empty())
-        && scope == FormatScope::Parent
-        && arguments_with_forms(source, scope)
-            .is_some_and(|all| Some(all) == arguments_with_forms(target, scope))
-    {
-        comparison.errors.clear();
         return comparison;
     }
     if other.is_some_and(|other| shows_omitted_number(source, other, target, scope)) {
@@ -210,11 +195,12 @@ fn number_conflict(number: u32) -> FormatComparisonIssue {
 }
 
 /// Check a substitution form on its own: it must format the number as declared,
-/// and take other arguments only from a source text that has no substitutions.
+/// and take other arguments only from the source. `sources` are the source texts
+/// in place of the parent text, or empty if the source says nothing.
 pub(crate) fn substitution_form_issue(
     form: &str,
     (number, specifier): (u32, &str),
-    plain_source: Option<&str>,
+    sources: &[LeafText<'_>],
 ) -> Option<FormatComparisonIssue> {
     let form = logical(form, FormatScope::Substitution(number))?.arguments;
     let declared = logical(&format!("%{specifier}"), FormatScope::Whole)?;
@@ -223,12 +209,15 @@ pub(crate) fn substitution_form_issue(
     {
         return Some(number_conflict(number));
     }
-    // The parent text may mix numbered and unnumbered arguments, so read both alike.
-    let source = logical(plain_source?, FormatScope::Parent)?.arguments;
+    if sources.is_empty() {
+        return None;
+    }
+    let source = KnownArguments::of(sources);
     form.iter()
         .filter(|(position, _)| **position != number)
-        .find_map(|(position, kind)| match source.get(position) {
+        .find_map(|(position, kind)| match source.types.get(position) {
             Some(expected) if expected == kind => None,
+            None if source.may_have(*position, *kind) => None,
             Some(_) => Some(FormatComparisonIssue {
                 code: "format_specifier_type_mismatch",
                 message: format!(
@@ -244,18 +233,62 @@ pub(crate) fn substitution_form_issue(
         })
 }
 
-/// The first argument that a plain translation loses because the source shows it
-/// inside every form of a substitution instead of in its own text.
-fn argument_shown_only_by_forms(
+/// Forms of a substitution that both sides have are compared with each other.
+fn share_substitution(source: &LeafText<'_>, target: &LeafText<'_>) -> bool {
+    source.substitutions.iter().any(|one| {
+        let mut others = target.substitutions.iter();
+        others.any(|other| one.name == other.name)
+    })
+}
+
+/// Without a common substitution, one side may show an argument in its own text
+/// and the other inside its forms. Only what a reader sees in total counts.
+fn compare_all_arguments(
     source: &LeafText<'_>,
     target: &LeafText<'_>,
-    scope: FormatScope,
-) -> Option<u32> {
-    let shown = logical(&target.expanded, scope)?.arguments;
-    arguments_with_forms(source, scope)?
-        .into_iter()
-        .map(|occurrence| occurrence.position)
-        .find(|position| !shown.contains_key(position))
+    comparison: &mut FormatComparison,
+) {
+    let same = arguments_with_forms(source, FormatScope::Parent)
+        .is_some_and(|all| arguments_with_forms(target, FormatScope::Parent) == Some(all));
+    if same {
+        comparison.errors.clear();
+        return;
+    }
+    let (Some(expected), Some(shown)) = (always_shown(source), always_shown(target)) else {
+        return;
+    };
+    if comparison.errors.is_empty()
+        && let Some(lost) = expected.difference(&shown).next()
+    {
+        comparison.errors.push(FormatComparisonIssue {
+            code: "format_specifier_count_mismatch",
+            message: format!(
+                "format specifier count mismatch: translation is missing argument {lost}, which the \
+                 source shows in its substitution"
+            ),
+        });
+    }
+}
+
+/// Positions that a parent text shows whichever forms its substitutions take.
+fn always_shown(text: &LeafText<'_>) -> Option<BTreeSet<u32>> {
+    let mut shown: BTreeSet<u32> = logical(&text.expanded, FormatScope::Parent)?
+        .arguments
+        .into_keys()
+        .collect();
+    for substitution in &text.substitutions {
+        let scope = FormatScope::Substitution(substitution.position);
+        let mut common: Option<BTreeSet<u32>> = None;
+        for form in &substitution.texts {
+            let positions: BTreeSet<u32> = logical(form, scope)?.arguments.into_keys().collect();
+            common = Some(match common {
+                Some(common) => &common & &positions,
+                None => positions,
+            });
+        }
+        shown.extend(common.unwrap_or_default());
+    }
+    Some(shown)
 }
 
 /// All arguments a reader sees: those of the text itself and those that every form
@@ -276,6 +309,68 @@ fn arguments_with_forms(text: &LeafText<'_>, scope: FormatScope) -> Option<Vec<F
     }
     all.sort_unstable();
     Some(all)
+}
+
+/// The arguments that the source shows to exist.
+#[derive(Default)]
+struct KnownArguments {
+    types: BTreeMap<u32, ArgumentType>,
+    /// Argument types of the source texts with format errors. Such a text does not
+    /// tell the positions, so a translation may use any that fits.
+    unclear: Vec<Vec<ArgumentType>>,
+}
+
+impl KnownArguments {
+    /// Collect from the texts and all forms of their substitutions.
+    fn of(texts: &[LeafText<'_>]) -> Self {
+        let mut known = Self::default();
+        for text in texts {
+            // A parent text may mix numbered and unnumbered arguments.
+            let Some(format) = logical(&text.expanded, FormatScope::Parent) else {
+                known.add_unclear(&text.expanded, None);
+                continue;
+            };
+            for (position, kind) in format.arguments {
+                // Where plural forms contradict each other, the call passes the number.
+                let entry = known.types.entry(position).or_insert(kind);
+                if kind.is_number() {
+                    *entry = kind;
+                }
+            }
+        }
+        // What the text itself says about an argument beats what a form says.
+        for substitution in texts.iter().flat_map(|text| &text.substitutions) {
+            let own = substitution.position;
+            for form in &substitution.texts {
+                match logical(form, FormatScope::Substitution(own)) {
+                    Some(format) => {
+                        for (position, kind) in format.arguments {
+                            known.types.entry(position).or_insert(kind);
+                        }
+                    }
+                    None => known.add_unclear(form, Some(own)),
+                }
+            }
+        }
+        known
+    }
+
+    fn add_unclear(&mut self, text: &str, own: Option<u32>) {
+        let arguments = analyze_format(text).arguments;
+        let others = arguments
+            .iter()
+            .filter(|argument| own.is_none() || argument.position != own);
+        self.unclear
+            .push(others.filter_map(argument_type).collect());
+    }
+
+    fn may_have(&self, position: u32, kind: ArgumentType) -> bool {
+        // The number of a substitution is an argument too.
+        let fits = |types: &Vec<ArgumentType>| {
+            types.contains(&kind) && position as usize <= types.len() + 1
+        };
+        self.unclear.iter().any(fits)
+    }
 }
 
 /// Arguments of a text without format errors, with occurrences in a fixed order.

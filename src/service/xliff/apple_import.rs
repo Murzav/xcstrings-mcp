@@ -12,7 +12,7 @@ use crate::{
         xcstrings::{TranslationState, XcStringsFile, paths::LeafStep},
         xliff::*,
     },
-    service::submission::formats::{LeafCheck, other_form, plural_forms, substitution_parent},
+    service::submission::formats::{LeafCheck, other_form, parent_forms, plural_forms},
 };
 use std::collections::HashSet;
 
@@ -383,20 +383,18 @@ fn validate_format(
         .as_ref()
         .and_then(|l| l.get(&work.destination.locale));
     let reference_text = |path: &[LeafStep]| {
-        let substitution = substitution_parent(path);
         let leaf =
             |root| apple_source::source_leaf(root, path).map(|(_, unit)| unit.value.as_str());
-        match substitution {
-            // Only the target has this substitution, so its current text is
-            // the one to keep the arguments of.
-            Some(_) => source
-                .and_then(leaf)
-                .or_else(|| existing.and_then(leaf))
-                .unwrap_or("%arg"),
-            None => source
-                .and_then(leaf)
-                .unwrap_or(work.destination.key.as_str()),
+        let text = source.and_then(leaf);
+        if !path
+            .iter()
+            .any(|step| matches!(step, LeafStep::Substitution(_)))
+        {
+            return text.unwrap_or(work.destination.key.as_str());
         }
+        // Only the target has this substitution, so its current text is the one
+        // to keep the arguments of.
+        text.or_else(|| existing.and_then(leaf)).unwrap_or("%arg")
     };
     let parent = &path[..substitution.unwrap_or(0)];
     let target_metadata = |name: &str| {
@@ -430,9 +428,11 @@ fn validate_format(
             .iter()
             .map(|path| reference_text(path))
             .collect(),
-        source_root: substitution_parent(path)
+        source_roots: parent_forms(path)
+            .iter()
             .filter(|_| source.is_some() || !extract_specifiers(&work.destination.key).is_empty())
-            .map(reference_text),
+            .map(|path| reference_text(path))
+            .collect(),
         target: &target,
         // Each side has its own argument definitions; target metadata must not
         // shadow the source's.

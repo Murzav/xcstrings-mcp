@@ -350,7 +350,7 @@ fn register_argument(
     true
 }
 
-fn argument_type(argument: &FormatArgument) -> Option<ArgumentType> {
+pub(super) fn argument_type(argument: &FormatArgument) -> Option<ArgumentType> {
     use ArgumentType::{
         CharPointer, CountPointer, Double, Int, IntMax, Long, LongDouble, LongLong, Object,
         PtrDiff, SignedSize, Size, UnsignedInt, UnsignedIntMax, UnsignedLong, UnsignedLongLong,

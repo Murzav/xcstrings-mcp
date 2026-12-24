@@ -1,4 +1,4 @@
-use super::submission::formats::{LeafCheck, other_form, plural_forms, substitution_parent};
+use super::submission::formats::{LeafCheck, other_form, parent_forms, plural_forms};
 use super::{assessment, submission};
 use crate::model::specifier::{FormatComparison, extract_specifiers};
 use crate::model::translation::{CompletedTranslation, RejectedTranslation, ValidationIssue};
@@ -100,9 +100,11 @@ fn compare_with_source<'a>(
         .map(|path| source_texts(source, target, key, path)[0])
         .collect();
     // A symbolic key without a source text says nothing about its arguments.
-    let root = substitution_parent(path)
+    let roots: Vec<_> = parent_forms(path)
+        .iter()
         .filter(|_| source.is_some() || !extract_specifiers(key).is_empty())
-        .map(|parent| source_texts(source, None, key, parent)[0]);
+        .map(|path| source_texts(source, None, key, path)[0])
+        .collect();
     let mut rejected = None;
     for text in source_texts(source, target, key, path) {
         let comparison = LeafCheck {
@@ -110,7 +112,7 @@ fn compare_with_source<'a>(
             source: text,
             source_other: other,
             source_forms: forms.clone(),
-            source_root: root,
+            source_roots: roots.clone(),
             target: value,
             source_metadata: |name: &str| {
                 substitution(source, name).or_else(|| substitution(target, name))

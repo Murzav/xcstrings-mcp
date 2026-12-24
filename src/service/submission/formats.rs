@@ -14,8 +14,8 @@ pub(crate) struct LeafCheck<'a, S, T> {
     pub source_other: Option<&'a str>,
     /// All forms of the source's plural.
     pub source_forms: Vec<&'a str>,
-    /// The whole source text around a substitution form.
-    pub source_root: Option<&'a str>,
+    /// The source texts in place of the one around a substitution form.
+    pub source_roots: Vec<&'a str>,
     pub target: &'a str,
     /// Each side has its own metadata: names and argument numbers may differ.
     pub source_metadata: S,
@@ -81,10 +81,12 @@ where
         let source = expand(self.source, own, &self.source_metadata)?;
         let target = expand(self.target, own, &self.target_metadata)?;
         if let Some(own) = own {
-            let root = self.source_root.filter(|root| {
-                substitution_references(root).is_ok_and(|references| references.is_empty())
-            });
-            if let Some(issue) = substitution_form_issue(&target.expanded, own, root) {
+            let roots = self
+                .source_roots
+                .iter()
+                .map(|text| expand(text, None, &self.source_metadata))
+                .collect::<Result<Vec<_>, _>>()?;
+            if let Some(issue) = substitution_form_issue(&target.expanded, own, &roots) {
                 return Ok(FormatComparison {
                     errors: vec![issue],
                     ..Default::default()
@@ -156,12 +158,13 @@ pub(crate) fn plural_forms(path: &[LeafStep]) -> Vec<Vec<LeafStep>> {
         .to_vec()
 }
 
-/// The path of the text that references the substitution a leaf is a form of.
-pub(crate) fn substitution_parent(path: &[LeafStep]) -> Option<&[LeafStep]> {
-    let index = path
-        .iter()
-        .position(|step| matches!(step, LeafStep::Substitution(_)))?;
-    Some(&path[..index])
+/// For a form of a substitution, the paths of all plural forms that may stand in
+/// place of the text that references it.
+pub(crate) fn parent_forms(path: &[LeafStep]) -> Vec<Vec<LeafStep>> {
+    path.iter()
+        .position(|step| matches!(step, LeafStep::Substitution(_)))
+        .map(|index| plural_forms(&path[..index]))
+        .unwrap_or_default()
 }
 
 fn number<'a>(
@@ -200,6 +203,7 @@ fn expand<'t, 'a>(
                 forms.push(expand(form, Some((position, specifier)), metadata)?.expanded);
             }
             substitutions.push(ReferencedForms {
+                name: reference.name.clone(),
                 position,
                 texts: forms,
             });
