@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -11,7 +11,7 @@ use crate::service::migrate::{
     self, FileSelection, LocaleImportStats, parse_sources, select_tables,
 };
 use crate::service::strings_parser::{
-    DiscoveredStringsFile, StringsFileType, discover_strings_files, extract_locale_from_path,
+    DiscoveredStringsFile, StringsFileType, extract_locale_from_path, legacy_files,
 };
 
 use crate::service::{formatter, parser};
@@ -87,8 +87,7 @@ pub(crate) async fn handle_import_strings(
 
     // 2. Resolve files
     let discovered: Vec<DiscoveredStringsFile> = if let Some(dir) = &params.directory {
-        let dir_path = PathBuf::from(dir);
-        discover_strings_files(&dir_path)?
+        legacy_files(store.lproj_files(Path::new(dir))?)
     } else {
         // has_paths is true, so file_paths is Some with non-empty vec
         let paths = params.file_paths.as_deref().unwrap_or_default();

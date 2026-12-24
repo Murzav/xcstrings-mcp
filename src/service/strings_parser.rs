@@ -105,70 +105,39 @@ pub fn extract_locale_from_path(path: &Path) -> Result<String, XcStringsError> {
     ))
 }
 
-/// Recursively discover `.strings` and `.stringsdict` files under `.lproj` directories.
-pub fn discover_strings_files(root: &Path) -> Result<Vec<DiscoveredStringsFile>, XcStringsError> {
-    let mut results = Vec::new();
-    walk_lproj(root, &mut results, 0)?;
-    results.sort_by(|a, b| {
+/// Pick the `.strings` and `.stringsdict` files out of `.lproj` contents,
+/// ordered by table and locale. Other files are ignored.
+pub fn legacy_files(paths: Vec<PathBuf>) -> Vec<DiscoveredStringsFile> {
+    let mut files: Vec<_> = paths.into_iter().filter_map(legacy_file).collect();
+    files.sort_by(|a, b| {
         a.table_name
             .cmp(&b.table_name)
             .then(a.locale.cmp(&b.locale))
     });
-    Ok(results)
+    files
 }
 
-fn walk_lproj(
-    dir: &Path,
-    out: &mut Vec<DiscoveredStringsFile>,
-    depth: usize,
-) -> Result<(), XcStringsError> {
-    const MAX_DEPTH: usize = 20;
-    if depth > MAX_DEPTH {
-        return Ok(()); // silently stop — deep nesting is not expected in iOS projects
-    }
-    for entry in std::fs::read_dir(dir)? {
-        let path = entry?.path();
-        if path.is_dir() {
-            let name = path
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_default();
-            if name.ends_with(".lproj") && name != "Base.lproj" {
-                let locale = name.strip_suffix(".lproj").unwrap_or(&name).to_owned();
-                for f in std::fs::read_dir(&path)? {
-                    let fp = f?.path();
-                    if !fp.is_file() {
-                        continue;
-                    }
-                    let ft = match fp.extension().and_then(|e| e.to_str()) {
-                        Some("strings") => StringsFileType::Strings,
-                        Some("stringsdict") => StringsFileType::Stringsdict,
-                        _ => continue,
-                    };
-                    let tbl = fp
-                        .file_stem()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("Unknown")
-                        .to_owned();
-                    out.push(DiscoveredStringsFile {
-                        path: fp,
-                        locale: locale.clone(),
-                        table_name: tbl,
-                        file_type: ft,
-                    });
-                }
-            } else if !name.ends_with(".lproj") {
-                walk_lproj(&path, out, depth + 1)?;
-            }
-        }
-    }
-    Ok(())
+fn legacy_file(path: PathBuf) -> Option<DiscoveredStringsFile> {
+    let file_type = match path.extension()?.to_str()? {
+        "strings" => StringsFileType::Strings,
+        "stringsdict" => StringsFileType::Stringsdict,
+        _ => return None,
+    };
+    Some(DiscoveredStringsFile {
+        locale: extract_locale_from_path(&path).ok()?,
+        table_name: path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or("Unknown")
+            .to_owned(),
+        path,
+        file_type,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
 
     #[test]
     fn decode_utf8_no_bom() {
@@ -309,45 +278,47 @@ mod tests {
     }
 
     #[test]
-    fn discover_with_lproj_dirs() {
-        let tmp = tempfile::tempdir().unwrap();
-        fs::create_dir(tmp.path().join("en.lproj")).unwrap();
-        fs::create_dir(tmp.path().join("es.lproj")).unwrap();
-        fs::write(tmp.path().join("en.lproj/Localizable.strings"), "").unwrap();
-        fs::write(tmp.path().join("es.lproj/Localizable.strings"), "").unwrap();
-        let f = discover_strings_files(tmp.path()).unwrap();
-        assert_eq!(f.len(), 2);
-        assert_eq!(f[0].table_name, "Localizable");
-    }
-    #[test]
-    fn discover_both_file_types() {
-        let tmp = tempfile::tempdir().unwrap();
-        fs::create_dir(tmp.path().join("en.lproj")).unwrap();
-        fs::write(tmp.path().join("en.lproj/L.strings"), "").unwrap();
-        fs::write(tmp.path().join("en.lproj/L.stringsdict"), "").unwrap();
-        assert_eq!(discover_strings_files(tmp.path()).unwrap().len(), 2);
-    }
-    #[test]
-    fn discover_multiple_tables() {
-        let tmp = tempfile::tempdir().unwrap();
-        fs::create_dir(tmp.path().join("en.lproj")).unwrap();
-        fs::write(tmp.path().join("en.lproj/Localizable.strings"), "").unwrap();
-        fs::write(tmp.path().join("en.lproj/InfoPlist.strings"), "").unwrap();
-        let f = discover_strings_files(tmp.path()).unwrap();
-        assert_eq!(f[0].table_name, "InfoPlist");
-        assert_eq!(f[1].table_name, "Localizable");
-    }
-    #[test]
-    fn discover_no_lproj() {
-        let tmp = tempfile::tempdir().unwrap();
-        assert!(discover_strings_files(tmp.path()).unwrap().is_empty());
-    }
-    #[test]
-    fn discover_nested_directories() {
-        let tmp = tempfile::tempdir().unwrap();
-        fs::create_dir_all(tmp.path().join("Resources/en.lproj")).unwrap();
-        fs::write(tmp.path().join("Resources/en.lproj/L.strings"), "").unwrap();
-        assert_eq!(discover_strings_files(tmp.path()).unwrap().len(), 1);
+    fn legacy_files_are_ordered_by_table_then_locale_and_typed() {
+        let files = legacy_files(
+            [
+                "App/es.lproj/Localizable.strings",
+                "App/es.lproj/Main.storyboard",
+                "App/en.lproj/Localizable.stringsdict",
+                "Kit/uk.lproj/InfoPlist.strings",
+                "App/en.lproj/README",
+            ]
+            .map(PathBuf::from)
+            .to_vec(),
+        );
+        let seen: Vec<_> = files
+            .iter()
+            .map(|file| {
+                (
+                    file.table_name.as_str(),
+                    file.locale.as_str(),
+                    matches!(file.file_type, StringsFileType::Stringsdict),
+                    file.path.to_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("InfoPlist", "uk", false, "Kit/uk.lproj/InfoPlist.strings"),
+                (
+                    "Localizable",
+                    "en",
+                    true,
+                    "App/en.lproj/Localizable.stringsdict"
+                ),
+                (
+                    "Localizable",
+                    "es",
+                    false,
+                    "App/es.lproj/Localizable.strings"
+                ),
+            ]
+        );
     }
 
     #[test]
@@ -388,36 +359,6 @@ mod tests {
         assert!(
             msg.contains("line 3"),
             "expected error on line 3, got: {msg}"
-        );
-    }
-
-    #[test]
-    fn discover_skips_base_lproj() {
-        let tmp = tempfile::tempdir().unwrap();
-        fs::create_dir(tmp.path().join("Base.lproj")).unwrap();
-        fs::create_dir(tmp.path().join("en.lproj")).unwrap();
-        fs::write(tmp.path().join("Base.lproj/Main.strings"), "").unwrap();
-        fs::write(tmp.path().join("en.lproj/Localizable.strings"), "").unwrap();
-        let f = discover_strings_files(tmp.path()).unwrap();
-        assert_eq!(f.len(), 1, "Base.lproj should be skipped");
-        assert_eq!(f[0].locale, "en");
-    }
-
-    #[test]
-    fn discover_respects_max_depth() {
-        let tmp = tempfile::tempdir().unwrap();
-        // Create a path 22 levels deep with an lproj at the bottom
-        let mut deep = tmp.path().to_path_buf();
-        for i in 0..22 {
-            deep = deep.join(format!("d{i}"));
-        }
-        let lproj = deep.join("en.lproj");
-        fs::create_dir_all(&lproj).unwrap();
-        fs::write(lproj.join("L.strings"), "").unwrap();
-        let f = discover_strings_files(tmp.path()).unwrap();
-        assert!(
-            f.is_empty(),
-            "files beyond MAX_DEPTH should not be discovered"
         );
     }
 }

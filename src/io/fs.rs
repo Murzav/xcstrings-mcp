@@ -7,7 +7,7 @@ use tracing::info;
 use crate::error::XcStringsError;
 
 use super::atomic_write::{self, ExpectedContent};
-use super::{FilePrecondition, FileStore};
+use super::{FilePrecondition, FileStore, legacy_files};
 
 pub struct FsFileStore {
     max_file_size: u64,
@@ -226,6 +226,10 @@ impl FileStore for FsFileStore {
             })
             .collect::<Vec<_>>();
         atomic_write::write_guarded(&canonical, content, expected, &guards)
+    }
+
+    fn lproj_files(&self, root: &Path) -> Result<Vec<PathBuf>, XcStringsError> {
+        legacy_files::lproj_files(root)
     }
 
     fn modified_time(&self, path: &Path) -> Result<SystemTime, XcStringsError> {

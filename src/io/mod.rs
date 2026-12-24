@@ -2,6 +2,7 @@ mod atomic_write;
 pub mod fs;
 #[cfg(test)]
 mod guard_contract_tests;
+mod legacy_files;
 
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -50,6 +51,14 @@ pub trait FileStore: Send + Sync {
         let _ = (expected, inputs, content);
         Err(XcStringsError::ConditionalWriteUnsupported {
             path: path.to_path_buf(),
+        })
+    }
+    /// Files directly inside the `.lproj` directories below `root`, except
+    /// `Base.lproj`. Must end on trees with symlink cycles.
+    fn lproj_files(&self, root: &Path) -> Result<Vec<PathBuf>, XcStringsError> {
+        Err(XcStringsError::InvalidPath {
+            path: root.to_path_buf(),
+            reason: "this file store cannot list directories".into(),
         })
     }
     fn modified_time(&self, path: &Path) -> Result<SystemTime, XcStringsError>;
