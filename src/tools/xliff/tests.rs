@@ -192,3 +192,38 @@ async fn test_import_empty_xliff() {
     assert_eq!(result["accepted"], 0);
     assert!(result["rejected"].as_array().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn export_reports_keys_left_out_of_the_file() {
+    let store = MemoryStore::new();
+    store.add_file(
+        "/test/file.xcstrings",
+        r#"{"sourceLanguage":"en","strings":{"bad":{"localizations":{"en":{"stringUnit":{"state":"translated","value":"\u0007"}}}},"good":{}},"version":"1.0"}"#,
+    );
+    let cache = Mutex::new(FileCache::new());
+
+    let result = handle_export_xliff(
+        &store,
+        &cache,
+        ExportXliffParams {
+            original: None,
+            file_path: Some("/test/file.xcstrings".into()),
+            locale: "de".into(),
+            output_path: "/test/output.xliff".into(),
+            untranslated_only: true,
+        },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(result["exported_count"], 1);
+    assert_eq!(
+        result["skipped"],
+        serde_json::json!([{
+            "key": "bad",
+            "message": "catalog text contains a character forbidden by XML 1.0"
+        }])
+    );
+    let versions = result["source_versions"].as_object().unwrap();
+    assert_eq!(versions.keys().collect::<Vec<_>>(), ["good"]);
+}

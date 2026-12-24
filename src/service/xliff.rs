@@ -14,9 +14,12 @@ use import_validation::DocumentValidator;
 mod apple_export;
 mod apple_id;
 mod apple_import;
+mod apple_locale;
 mod apple_mutation;
+mod apple_parents;
+mod apple_source;
 mod apple_substitutions;
-pub use apple_export::{export_xliff, export_xliff_with_keys};
+pub use apple_export::{export_supported, export_xliff, export_xliff_with_keys};
 pub use apple_import::plan_import;
 
 /// Parse a validated XLIFF 1.2 document while retaining file scope, target presence,
@@ -59,7 +62,7 @@ pub fn parse_document(xliff_content: &str) -> Result<XliffDocument, XcStringsErr
             Event::Text(ref e) => {
                 let text = e.as_ref();
                 document.text(text)?;
-                state.text(text);
+                state.text(&normalize_line_ends(text));
             }
             Event::GeneralRef(ref e) => {
                 document.general_reference()?;
@@ -83,8 +86,7 @@ pub fn parse_document(xliff_content: &str) -> Result<XliffDocument, XcStringsErr
             }
             Event::CData(ref e) => {
                 document.cdata()?;
-                let text = e.as_ref();
-                state.text(text);
+                state.text(&normalize_line_ends(e.as_ref()));
             }
             Event::Decl(_) => document.declaration()?,
             Event::DocType(_) => document.doctype()?,
@@ -96,6 +98,16 @@ pub fn parse_document(xliff_content: &str) -> Result<XliffDocument, XcStringsErr
         }
     }
     state.finish()
+}
+
+/// XML 1.0 section 2.11: a literal CRLF or CR in a file reads as LF. A real
+/// carriage return arrives as `&#13;`, which is a separate event.
+fn normalize_line_ends(text: &str) -> std::borrow::Cow<'_, str> {
+    if text.contains('\r') {
+        text.replace("\r\n", "\n").replace('\r', "\n").into()
+    } else {
+        text.into()
+    }
 }
 
 /// Compatibility adapter for the historical unscoped simple-string API.

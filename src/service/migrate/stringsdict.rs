@@ -334,16 +334,11 @@ fn source_name<'s>(
     is_only.then_some(name)
 }
 
-/// `%arg` directly before a word character would read as a longer word, and a
-/// combining mark or joiner would attach to its `g`.
+/// A combining mark or joiner would attach to the `g` and break the token.
 fn arg_token_ends_before(rest: &str) -> bool {
-    let Some(next) = rest.chars().next() else {
-        return true;
-    };
-    if !next.is_ascii() && !next.is_alphanumeric() {
-        return false;
-    }
-    !substitution_placeholder_ranges(&format!("%arg{next}")).is_empty()
+    rest.chars()
+        .next()
+        .is_none_or(|next| !substitution_placeholder_ranges(&format!("%arg{next}")).is_empty())
 }
 
 /// Tokens of `text` with the argument each one formats; implicit numbering
@@ -392,7 +387,7 @@ struct Token<'t> {
 /// Everything in `text` that consumes an argument, in order of appearance.
 ///
 /// Legacy values are format strings by definition, so sequences the analyzer
-/// calls ambiguous in prose (`%dkm`) count, as do C pairs it does not know (`%li`).
+/// calls ambiguous in prose (`%dkm`) count, as do C pairs it does not know (`%lc`).
 fn tokens(text: &str) -> Vec<Token<'_>> {
     let analysis = analyze_format(text);
     let mut spans: Vec<(usize, usize)> = analysis

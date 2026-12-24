@@ -233,8 +233,7 @@ fn only_the_variables_own_argument_and_specifier_become_arg() {
         ("%03d", "%2$03d"),
         ("%lld", "%2$lld"),
         ("none, 100%%", "none, 100%%"),
-        // `%argkm` would read as one longer word, `%arg個` does not.
-        ("%dkm", "%2$dkm"),
+        ("%dkm", "%argkm"),
         ("%d個", "%arg個"),
         ("%d.", "%arg."),
         // Marks and joiners attach to the `g` and break the token.

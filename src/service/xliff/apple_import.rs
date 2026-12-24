@@ -1,15 +1,17 @@
 use super::{
-    apple_export, apple_id, apple_mutation,
+    apple_id,
+    apple_locale::{self, SourceMatch},
+    apple_mutation, apple_parents, apple_source,
     apple_substitutions::{self, Metadata},
 };
 use crate::{
     error::XcStringsError,
     model::{
-        specifier::{compare_format_fragment, compare_formats},
         translation::ValidationIssue,
-        xcstrings::{Substitution, TranslationState, XcStringsFile, paths::LeafStep},
+        xcstrings::{TranslationState, XcStringsFile, paths::LeafStep},
         xliff::*,
     },
+    service::submission::formats::{LeafCheck, other_form},
 };
 use std::collections::HashSet;
 
@@ -65,26 +67,29 @@ pub fn plan_import(
         .iter()
         .filter(|f| f.original.as_deref().unwrap_or("") == selected)
     {
-        if section
+        let source_match = section
             .source_language
-            .as_ref()
-            .is_some_and(|s| s != &file.source_language)
-        {
+            .as_deref()
+            .map_or(SourceMatch::Same, |incoming| {
+                apple_locale::match_source(&file.source_language, incoming)
+            });
+        if source_match == SourceMatch::Different {
             return Err(XcStringsError::XliffParse(
                 "selected source-language does not match catalog sourceLanguage".into(),
             ));
         }
-        if section.target_language == file.source_language {
+        let locale = apple_locale::catalog_locale(file, &section.target_language)?;
+        if locale == file.source_language {
             return Err(XcStringsError::XliffParse(
                 "XLIFF import cannot overwrite the source locale".into(),
             ));
         }
-        if !report.locale.is_empty() && report.locale != section.target_language {
+        if !report.locale.is_empty() && report.locale != locale {
             return Err(XcStringsError::XliffParse(
                 "selected file sections use different target languages".into(),
             ));
         }
-        report.locale.clone_from(&section.target_language);
+        report.locale.clone_from(&locale);
         for unit in &section.units {
             let (key, path) = match apple_id::resolve(file, &unit.id) {
                 Ok(v) => v,
@@ -96,10 +101,29 @@ pub fn plan_import(
             let destination = XliffDestination {
                 original: selected.into(),
                 key: key.clone(),
-                locale: section.target_language.clone(),
+                locale: locale.clone(),
                 path,
                 unit_id: unit.id.clone(),
             };
+            if !file.strings[&key].should_translate {
+                report.skipped.push(XliffDiagnostic {
+                    code: "not_translatable".into(),
+                    unit_id: unit.id.clone(),
+                    message: "catalog key has shouldTranslate=false".into(),
+                    destination: Some(destination),
+                });
+                continue;
+            }
+            if source_match == SourceMatch::OtherRegion && unit.source.is_none() {
+                reject(
+                    &mut report,
+                    "source_language_mismatch",
+                    &unit.id,
+                    "source-language names another region, so every unit needs a source text to compare".into(),
+                    Some(destination),
+                );
+                continue;
+            }
             if unit.source.is_none()
                 && (!matches!(destination.path.last(), Some(LeafStep::Plural(_)))
                     || file.strings[&key]
@@ -130,17 +154,8 @@ pub fn plan_import(
                 );
                 continue;
             }
-            if !file.strings[&key].should_translate {
-                reject(
-                    &mut report,
-                    "not_translatable",
-                    &unit.id,
-                    "catalog key has shouldTranslate=false".into(),
-                    Some(destination),
-                );
-                continue;
-            }
-            if unit.target.is_none() {
+            // A source from another region is trusted only as a whole.
+            if unit.target.is_none() && source_match == SourceMatch::Same {
                 report.missing_targets += 1;
                 continue;
             }
@@ -152,6 +167,10 @@ pub fn plan_import(
                     message,
                     Some(destination),
                 );
+                continue;
+            }
+            if unit.target.is_none() {
+                report.missing_targets += 1;
                 continue;
             }
             let state = match state(unit) {
@@ -247,6 +266,7 @@ pub fn plan_import(
             report,
         });
     }
+    apple_parents::connect_substitutions(&mut candidate, &works);
     for work in &works {
         if let Err(message) = apple_mutation::validate_candidate(&candidate, work) {
             reject(
@@ -309,13 +329,33 @@ pub(super) fn state(unit: &XliffUnit) -> Result<TranslationState, String> {
         Some(other) => return Err(format!("unsupported XLIFF target state '{other}'")),
     };
     match unit.state_qualifier.as_deref() {
-        None | Some("exact-match" | "fuzzy-match") => Ok(state),
         Some("leveraged-mt") if state == TranslationState::Translated => {
             Ok(TranslationState::MachineTranslated)
         }
-        Some(other) => Err(format!(
-            "unsupported target state/qualifier combination '{other}'"
-        )),
+        // A rejected text is not finished, whatever its state says.
+        Some(
+            "rejected-grammar" | "rejected-inaccurate" | "rejected-length" | "rejected-spelling",
+        ) if state == TranslationState::Translated => Ok(TranslationState::NeedsReview),
+        // The rest only says where the text came from, as `x-` extensions do.
+        None
+        | Some(
+            "exact-match"
+            | "fuzzy-match"
+            | "id-match"
+            | "leveraged-glossary"
+            | "leveraged-inherited"
+            | "leveraged-mt"
+            | "leveraged-repository"
+            | "leveraged-tm"
+            | "mt-suggestion"
+            | "rejected-grammar"
+            | "rejected-inaccurate"
+            | "rejected-length"
+            | "rejected-spelling"
+            | "tm-suggestion",
+        ) => Ok(state),
+        Some(extension) if extension.starts_with("x-") => Ok(state),
+        Some(other) => Err(format!("unsupported target state-qualifier '{other}'")),
     }
 }
 fn validate_format(
@@ -333,45 +373,68 @@ fn validate_format(
         .localizations
         .as_ref()
         .and_then(|l| l.get(&file.source_language));
-    let mut source_text =
-        apple_export::source_text(source, &work.destination.key, &work.destination.path)
-            .map_err(|e| e.to_string())?;
-    if let Some(index) = work
-        .destination
-        .path
+    let path = &work.destination.path;
+    let substitution = path
         .iter()
-        .position(|step| matches!(step, LeafStep::Substitution(_)))
-    {
-        let LeafStep::Substitution(name) = &work.destination.path[index] else {
-            return Err("invalid substitution path".into());
-        };
-        let sub = &metadata[&(
-            work.destination.key.clone(),
-            work.destination.path[..index].to_vec(),
-            name.clone(),
-        )];
-        let (number, spec) = apple_substitutions::validate_metadata(sub)?;
-        if source.is_none_or(|s| apple_export::source_leaf(s, &work.destination.path).is_none()) {
-            source_text = format!("%{number}${spec}");
+        .position(|step| matches!(step, LeafStep::Substitution(_)));
+    let existing = entry
+        .localizations
+        .as_ref()
+        .and_then(|l| l.get(&work.destination.locale));
+    let reference_text = |path: &[LeafStep]| {
+        let leaf =
+            |root| apple_source::source_leaf(root, path).map(|(_, unit)| unit.value.as_str());
+        match substitution {
+            // Only the target has this substitution, so its current text is
+            // the one to keep the arguments of.
+            Some(_) => source
+                .and_then(leaf)
+                .or_else(|| existing.and_then(leaf))
+                .unwrap_or("%arg"),
+            None => source
+                .and_then(leaf)
+                .unwrap_or(work.destination.key.as_str()),
         }
-    }
-    // Each side has its own argument definitions; target metadata must not shadow source ABI.
-    let source_text = expanded_references(&source_text, |name| {
-        source.and_then(|root| root.substitutions.as_ref()?.get(name))
-    })?;
-    let target = expanded_references(target, |name| {
-        metadata.get(&(work.destination.key.clone(), Vec::new(), name.to_owned()))
-    })?;
-    let comparison = if work
-        .destination
-        .path
-        .iter()
-        .any(|p| matches!(p, LeafStep::Substitution(_)))
-    {
-        compare_format_fragment(&source_text, &target)
-    } else {
-        compare_formats(&source_text, &target)
     };
+    let parent = &path[..substitution.unwrap_or(0)];
+    let target_metadata = |name: &str| {
+        let key = |parent: &[LeafStep]| {
+            (
+                work.destination.key.clone(),
+                parent.to_vec(),
+                name.to_owned(),
+            )
+        };
+        metadata
+            .get(&key(parent))
+            .or_else(|| existing?.substitutions.as_ref()?.get(name))
+            .or_else(|| source?.substitutions.as_ref()?.get(name))
+    };
+    if let Some(LeafStep::Substitution(name)) = substitution.map(|index| &path[index])
+        && let Some(original) = source.and_then(|root| root.substitutions.as_ref()?.get(name))
+        && let Some(translated) = target_metadata(name)
+        && original.format_specifier != translated.format_specifier
+    {
+        return Err(format!(
+            "substitution '{name}' formats its argument differently in the source and the target"
+        ));
+    }
+    let target = apple_substitutions::import_text(work, metadata)?;
+    let comparison = LeafCheck {
+        path,
+        source: reference_text(path),
+        source_other: other_form(path).map(|path| reference_text(&path)),
+        target: &target,
+        // Each side has its own argument definitions; target metadata must not
+        // shadow the source's.
+        source_metadata: |name: &str| {
+            source
+                .and_then(|root| root.substitutions.as_ref()?.get(name))
+                .or_else(|| target_metadata(name))
+        },
+        target_metadata,
+    }
+    .compare();
     for warning in comparison.warnings {
         warnings.push(ValidationIssue {
             key: work.destination.key.clone(),
@@ -390,23 +453,6 @@ fn validate_format(
             .join("; "))
     }
 }
-fn expanded_references<'a>(
-    value: &str,
-    mut metadata: impl FnMut(&str) -> Option<&'a Substitution>,
-) -> Result<String, String> {
-    let mut result = value.to_string();
-    for reference in apple_substitutions::references(value)?.iter().rev() {
-        let sub = metadata(&reference.name)
-            .ok_or_else(|| format!("undefined substitution '{}'", reference.name))?;
-        let (number, spec) = apple_substitutions::validate_metadata(sub)?;
-        if reference.position.is_some_and(|n| n != number) {
-            return Err("substitution position disagrees with catalog metadata".into());
-        }
-        result.replace_range(reference.start..reference.end, &format!("%{number}${spec}"));
-    }
-    Ok(result)
-}
-
 fn validate_source(
     file: &XcStringsFile,
     destination: &XliffDestination,
@@ -419,7 +465,7 @@ fn validate_source(
         .localizations
         .as_ref()
         .and_then(|locales| locales.get(&file.source_language));
-    let resolved = source.and_then(|root| apple_export::source_leaf(root, &destination.path));
+    let resolved = source.and_then(|root| apple_source::source_leaf(root, &destination.path));
     if resolved.is_none()
         && destination
             .path
@@ -430,8 +476,7 @@ fn validate_source(
         // workflow operation separately requires the captured source version.
         return Ok(());
     }
-    let expected = apple_export::source_text(source, &destination.key, &destination.path)
-        .map_err(|error| error.to_string())?;
+    let expected = apple_source::source_text(source, &destination.key, &destination.path)?;
     let actual = match (source, resolved) {
         (Some(root), Some((path, _))) => apple_substitutions::export_text(incoming, root, &path)?,
         _ => incoming.to_owned(),

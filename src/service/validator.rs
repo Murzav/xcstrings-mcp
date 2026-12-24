@@ -1,7 +1,7 @@
 use super::{assessment, submission};
-use crate::model::specifier::{FormatComparison, compare_formats, compare_substitution_fragment};
+use crate::model::specifier::FormatComparison;
 use crate::model::translation::{CompletedTranslation, RejectedTranslation, ValidationIssue};
-use crate::model::xcstrings::{XcStringsFile, paths::LeafStep};
+use crate::model::xcstrings::{Localization, Substitution, XcStringsFile, paths::LeafStep};
 
 #[derive(Debug, Default)]
 pub struct TranslationValidationReport {
@@ -53,9 +53,9 @@ pub fn validate_translations_detailed(
     report
 }
 
-pub(crate) fn validate_translation_formats(
-    file: &XcStringsFile,
-    request: &CompletedTranslation,
+pub(crate) fn validate_translation_formats<'a>(
+    file: &'a XcStringsFile,
+    request: &'a CompletedTranslation,
 ) -> TranslationValidationReport {
     let mut report = TranslationValidationReport::default();
     let (plans, _) = submission::prepare(file, std::slice::from_ref(request));
@@ -76,60 +76,33 @@ pub(crate) fn validate_translation_formats(
             if value.is_empty() {
                 continue;
             }
-            let source_value = source
-                .and_then(|node| assessment::source_unit(node, &destination.path))
-                .or_else(|| {
-                    target.and_then(|node| assessment::source_unit(node, &destination.path))
-                })
-                .map_or(request.key.as_str(), |unit| unit.value.as_str());
-            let mut comparison = FormatComparison::default();
-            submission::formats::check_references(
-                &mut comparison,
-                source,
-                target,
-                &destination.path,
-                source_value,
-                &value,
-            );
-            if comparison.errors.is_empty() {
-                comparison = if destination
-                    .path
-                    .iter()
-                    .any(|step| matches!(step, LeafStep::Substitution(_)))
-                {
-                    compare_substitution_fragment(source_value, &value)
-                } else {
-                    let expanded = submission::formats::expand_references(
-                        source,
-                        target,
-                        &destination.path,
-                        source_value,
-                    )
-                    .and_then(|expanded_source| {
-                        submission::formats::expand_references(
-                            target,
-                            source,
-                            &destination.path,
-                            &value,
-                        )
-                        .map(|expanded_target| (expanded_source, expanded_target))
-                    });
-                    match expanded {
-                        Ok((source, target)) => compare_formats(&source, &target),
-                        Err(message) => FormatComparison {
-                            errors: vec![crate::model::specifier::FormatComparisonIssue {
-                                code: "substitution_reference_mismatch",
-                                message,
-                            }],
-                            ..Default::default()
-                        },
-                    }
-                };
+            let source_text = |path: &[LeafStep]| {
+                source
+                    .and_then(|node| assessment::source_unit(node, path))
+                    .or_else(|| target.and_then(|node| assessment::source_unit(node, path)))
+                    .map_or(request.key.as_str(), |unit| unit.value.as_str())
+            };
+            let metadata = |primary: Option<&'a Localization>, fallback, name: &str| {
+                substitution(primary, name).or_else(|| substitution(fallback, name))
+            };
+            let comparison = submission::formats::LeafCheck {
+                path: &destination.path,
+                source: source_text(&destination.path),
+                source_other: submission::formats::other_form(&destination.path)
+                    .map(|path| source_text(&path)),
+                target: &value,
+                source_metadata: |name: &str| metadata(source, target, name),
+                target_metadata: |name: &str| metadata(target, source, name),
             }
+            .compare();
             append_comparison(&mut report, request, &destination.path, comparison);
         }
     }
     report
+}
+
+fn substitution<'a>(root: Option<&'a Localization>, name: &str) -> Option<&'a Substitution> {
+    root?.substitutions.as_ref()?.get(name)
 }
 
 fn append_comparison(

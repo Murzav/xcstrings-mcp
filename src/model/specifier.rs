@@ -4,10 +4,14 @@ use unicode_script::{Script, UnicodeScript};
 
 #[path = "specifier/comparison.rs"]
 mod comparison;
+#[path = "specifier/leaf.rs"]
+mod leaf;
+#[path = "specifier/placeholders.rs"]
+mod placeholders;
 pub use comparison::compare_formats;
-pub use comparison::substitution_placeholder_ranges;
 pub use comparison::{FormatArgumentRole, ObservedFormatArgument, observed_format_arguments};
-pub(crate) use comparison::{compare_format_fragment, compare_substitution_fragment};
+pub(crate) use leaf::{FormatScope, LeafText, compare_leaf_texts};
+pub use placeholders::substitution_placeholder_ranges;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct FormatSpecifier {
@@ -91,6 +95,7 @@ pub struct FormatComparison {
 
 struct ParsedCandidate {
     argument: FormatArgument,
+    named: bool,
     valid_pair: bool,
     invalid_position: bool,
 }
@@ -131,7 +136,10 @@ pub fn analyze_format(text: &str) -> FormatAnalysis {
                     continuation.is_some_and(|ch| ch.is_alphanumeric() || ch == '_');
                 let has_definite_shape = valid_pair
                     && (argument.position.is_some()
-                        || (argument.length_modifier.is_some() && !argument.flags.contains(' ')));
+                        || candidate.named
+                        || (argument.length_modifier.is_some()
+                            && !argument.flags.contains(' ')
+                            && !reads_as_word(&argument)));
                 let is_unspaced_script_adjacent =
                     continuation.is_some_and(is_supported_unspaced_script);
                 if invalid_position {
@@ -182,6 +190,9 @@ fn parse_candidate(text: &str, start: usize) -> Option<ParsedCandidate> {
             cursor = after_percent;
             (None, false)
         };
+    let name_end = argument_name_end(text, cursor);
+    let named = name_end > cursor;
+    cursor = name_end;
 
     let flags_start = cursor;
     while char_at(text, cursor).is_some_and(is_flag) {
@@ -199,6 +210,15 @@ fn parse_candidate(text: &str, start: usize) -> Option<ParsedCandidate> {
 
     let conversion = char_at(text, cursor).filter(|value| is_conversion(*value))?;
     cursor += conversion.len_utf8();
+    // The compiler leaves a name in front of these as ordinary text.
+    if named
+        && (flags.contains([' ', '#', '\''])
+            || width.as_deref() == Some("*")
+            || precision.as_deref() == Some("*")
+            || conversion == 'n')
+    {
+        return None;
+    }
     let raw = text[start..cursor].to_string();
     let valid_pair = valid_modifier_conversion(length_modifier.as_deref(), conversion);
     Some(ParsedCandidate {
@@ -215,11 +235,32 @@ fn parse_candidate(text: &str, start: usize) -> Option<ParsedCandidate> {
             width_position,
             precision_position,
         },
+        named,
         valid_pair,
         invalid_position: invalid_value_position
             || invalid_width_position
             || invalid_precision_position,
     })
+}
+
+/// End of an argument label such as `(count)` in `%1$(count)lld`, or `start`
+/// without one. Labels name the parameters of generated Swift symbols;
+/// `xcstringstool compile` removes them, so they carry no format meaning.
+fn argument_name_end(text: &str, start: usize) -> usize {
+    text[start..]
+        .strip_prefix('(')
+        .and_then(|rest| rest.split_once(')'))
+        .filter(|(name, _)| !name.is_empty() && !name.contains('('))
+        .map_or(start, |(name, _)| start + name.len() + 2)
+}
+
+/// Prose such as `50%left` or `100%high` starts like these C pairs.
+fn reads_as_word(argument: &FormatArgument) -> bool {
+    argument
+        .length_modifier
+        .as_deref()
+        .is_some_and(|modifier| modifier.len() == 1 && modifier != "L")
+        && !matches!(argument.conversion, 'd' | 'o' | 'u' | 'x' | 'X')
 }
 
 fn parse_position(digits: &str) -> (Option<u32>, bool) {
@@ -278,9 +319,12 @@ fn parse_length(text: &str, cursor: usize) -> (Option<String>, usize) {
 fn valid_modifier_conversion(modifier: Option<&str>, conversion: char) -> bool {
     match modifier {
         None => true,
-        Some("L") => matches!(conversion, 'a' | 'A' | 'e' | 'E' | 'f' | 'F' | 'g' | 'G'),
+        // C gives `l` no effect on a floating-point conversion.
+        Some("L" | "l") if matches!(conversion, 'a' | 'A' | 'e' | 'E' | 'f' | 'F' | 'g' | 'G') => {
+            true
+        }
         Some("h" | "hh" | "l" | "ll" | "q" | "z" | "t" | "j") => {
-            matches!(conversion, 'd' | 'o' | 'u' | 'x' | 'X')
+            matches!(conversion, 'd' | 'i' | 'o' | 'u' | 'x' | 'X')
         }
         Some(_) => false,
     }

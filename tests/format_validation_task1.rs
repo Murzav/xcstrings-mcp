@@ -300,7 +300,7 @@ fn foundation_j_modifier_is_integer_only_and_remains_definite() {
 }
 
 #[test]
-fn foundation_modifier_oracle_accepts_all_72_valid_pairs() {
+fn foundation_modifier_oracle_accepts_all_88_valid_pairs() {
     for token in modifier_oracle::VALID_CASES {
         let analysis = analyze_format(token);
         assert_eq!(
@@ -323,7 +323,7 @@ fn foundation_modifier_oracle_accepts_all_72_valid_pairs() {
 }
 
 #[test]
-fn foundation_modifier_oracle_rejects_all_168_invalid_pairs() {
+fn foundation_modifier_oracle_rejects_all_152_invalid_pairs() {
     for token in modifier_oracle::INVALID_CASES {
         let analysis = analyze_format(token);
         assert!(analysis.arguments.is_empty(), "{token:?}");
@@ -1049,7 +1049,17 @@ fn substitution_validation_requires_exact_percent_arg_tokens() {
             .is_empty()
     );
 
-    let invalid_targets = ["%argument", "%arg_suffix", "%%arg", "%argéclair", "%argβ"];
+    // The compiler replaces `%arg` before any letter, but not inside a character.
+    for target in ["%argument", "%arg_suffix", "%argéclair", "%argβ", "%arg1"] {
+        let file = file_with("birds", substitution_entry_with_target(target, target));
+        assert_eq!(
+            format_issue_codes(&file_validator::validate_file(&file, Some("de"))[0].errors),
+            Vec::<&str>::new(),
+            "{target:?}"
+        );
+    }
+
+    let invalid_targets = ["%%arg", "%arg\u{301}", "%arg\u{200D}", "% arg", "%Arg"];
     for target in invalid_targets {
         let submitted = substitution_translation(target, target);
         let submit_report = validator::validate_translations_detailed(
