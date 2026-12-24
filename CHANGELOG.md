@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Security
+- Dependency updates (rmcp 3.17, tokio 1.55, serde_json 1.0.157) clear RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659 reported by `cargo deny`.
+
 ## [3.1.0] - 2026-12-04
 
 ### Added
