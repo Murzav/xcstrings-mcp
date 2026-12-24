@@ -125,7 +125,23 @@ fn synthetic_2574_plus_133_merge_uses_exactly_five_retry_resolutions() {
                     && entry["localizations"]["de"]["stringUnit"]["state"] == "translated"
             })
             .count(),
-        2_707
+        2_702
+    );
+    // The retry texts changed, but their German still translates the base text.
+    assert_eq!(
+        merged
+            .report
+            .invalidated_destinations
+            .iter()
+            .map(|destination| (destination.key.as_str(), destination.locale.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("Retry.formulation.0", "de"),
+            ("Retry.formulation.1", "de"),
+            ("Retry.formulation.2", "de"),
+            ("Retry.formulation.3", "de"),
+            ("Retry.formulation.4", "de"),
+        ]
     );
     assert_eq!(
         strings["existing.0100"]["localizations"]["en"]["stringUnit"]["value"],

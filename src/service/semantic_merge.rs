@@ -1,4 +1,5 @@
 mod engine;
+mod freshness;
 mod report;
 mod validation;
 
@@ -56,8 +57,10 @@ pub fn prepare_merge(
     let current_typed = parser::parse(strip_bom_text(current_bytes, "current")?)?;
     let (resolution_map, resolution_order) = resolution_map(&options.resolutions)?;
     let mut context = MergeContext::new(resolution_map, resolution_order);
-    let merged = merge_root(&base, &current, &incoming, &mut context)?;
+    let mut merged = merge_root(&base, &current, &incoming, &mut context)?;
     context.reject_unused_resolutions()?;
+    let invalidated_destinations =
+        freshness::invalidate_outdated(&base, &current, &incoming, &mut merged);
 
     let content = format_raw(&merged)?;
     let result_typed = parser::parse(&content)?;
@@ -95,6 +98,7 @@ pub fn prepare_merge(
         },
         expected_fingerprints: None,
         auto_applied: context.auto_applied,
+        invalidated_destinations,
         resolutions_applied: context.resolutions_applied,
         conflict_total,
         unresolved_conflict_total,
