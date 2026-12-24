@@ -46,7 +46,7 @@ pub struct CompletedTranslation {
     pub expected_source_version: String,
     /// Target locale code (e.g., "uk", "de"). Must not be the source language.
     pub locale: String,
-    /// Translated text for simple strings. Must preserve each definite format argument's conversion, length modifier, flags, width, and precision. Positional reordering is allowed. Ignored when plural_forms is set.
+    /// Translated text for this leaf. Always required: send "" when plural_forms is set. Keep every format argument (%@, %lld) with its flags, width and precision; reorder them only with positions (%1$@).
     pub value: String,
     /// Plural translations keyed by CLDR category, e.g. {"one": "1 item", "other": "%lld items"}. Required categories vary by locale — use get_plurals to see which forms are needed. When set, value is ignored.
     #[serde(default, skip_serializing_if = "Option::is_none")]

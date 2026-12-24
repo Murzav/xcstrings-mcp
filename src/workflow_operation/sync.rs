@@ -43,7 +43,7 @@ pub fn synchronize(
         snapshot.check_revisions(expected)?;
     } else if !request.dry_run {
         return Err(XcStringsError::InvalidFormat(
-            "sync apply requires the preview input revisions".into(),
+            "sync apply requires expected: call with dry_run=true, then pass the returned input_revisions as expected".into(),
         ));
     }
     let plan = workflow::plan_source_sync(

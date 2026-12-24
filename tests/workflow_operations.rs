@@ -192,7 +192,7 @@ fn synchronization_without_captured_revisions_rejects_before_invalidation() {
     .unwrap_err();
 
     assert!(
-        matches!(error, XcStringsError::InvalidFormat(message) if message == "sync apply requires the preview input revisions")
+        matches!(error, XcStringsError::InvalidFormat(message) if message == "sync apply requires expected: call with dry_run=true, then pass the returned input_revisions as expected")
     );
     assert_eq!(std::fs::read(&path).unwrap(), CATALOG.as_bytes());
     assert!(!sidecar_path(&path).unwrap().exists());

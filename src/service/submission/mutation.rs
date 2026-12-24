@@ -63,7 +63,7 @@ fn prepare_entry(
     for (destination, value) in leaves {
         let node = ensure_node(target, source.as_ref(), &destination.path)?;
         if node.variations.is_some() {
-            return Err("simple target write would flatten an existing variation tree".into());
+            return Err("key has plural/device variations: submit each leaf with its path from get_untranslated, or use plural_forms".into());
         }
         node.set_translation(TranslationState::NeedsReview, value);
     }

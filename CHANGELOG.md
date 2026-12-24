@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Added
 - `migrate --table NAME` (CLI) and `table` (`import_strings`) migrate one table of a directory, e.g. `InfoPlist`. ([#36](https://github.com/Murzav/xcstrings-mcp/issues/36))
+- Every MCP tool now carries a title and `readOnlyHint` / `destructiveHint` / `openWorldHint` annotations, so clients can run reads freely and ask before tools that overwrite or remove catalog content.
 
 ### Changed
 - **BREAKING:** migrating a directory that holds several tables without choosing one is now refused, and the error lists the tables. Previously all of them ended up in one catalog, where `InfoPlist` keys no longer localized anything. Explicitly listed files may still span tables; the report warns about it. ([#36](https://github.com/Murzav/xcstrings-mcp/issues/36))
@@ -15,6 +16,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - **BREAKING:** migrating into an existing catalog with a different source language is refused; it used to add keys without a source text and report the requested language.
 
 ### Fixed
+- The server introduces itself to MCP clients as `xcstrings-mcp` with its own version instead of the SDK's name and version.
+- Built-in prompts and tool descriptions no longer give instructions that fail or lose work: the review prompt asks before the first `sync_source_changes`, which in its default mode resets existing translations in every locale; `translate_batch` advances its offset instead of redoing drafts; `extract_strings` keeps arguments out of keys; `get_diff` and `validate_translations` state what they do not report. Errors for a missing `expected`, source checkpoint, queue version or leaf path name the next call.
 - `.stringsdict` entries that mix plural variables with other arguments keep their meaning after migration. Strings such as `%@ has %#@songs@`, or variables declared in a different order than they are used, read the wrong argument at runtime and could crash the app; `%#@songs@ in %@` also failed string symbol generation. Catalogs migrated with an earlier version keep the old values: delete such keys and migrate them again. ([#37](https://github.com/Murzav/xcstrings-mcp/issues/37))
 - Plurals whose forms do not show the number as declared (`One song` / `Many songs`, `%02d songs`, `%d songs, %.1f MB`) no longer produce a catalog that Xcode refuses to compile, and all locales of a plural get the same structure.
 - `.stringsdict` files in UTF-16 can be migrated, as `.strings` already could.

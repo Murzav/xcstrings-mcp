@@ -1,7 +1,7 @@
 use super::XcStringsMcpServer;
 use rmcp::{
     ServerHandler,
-    model::{ProtocolVersion, ServerCapabilities, ServerConfig},
+    model::{Implementation, ProtocolVersion, ServerCapabilities, ServerConfig},
     prompt_handler, tool_handler,
 };
 
@@ -15,6 +15,10 @@ impl ServerHandler for XcStringsMcpServer {
                 .enable_prompts()
                 .build(),
         )
+        .with_server_info(Implementation::new(
+            env!("CARGO_PKG_NAME"),
+            env!("CARGO_PKG_VERSION"),
+        ))
         .with_protocol_version(ProtocolVersion::V_2025_06_18)
         .with_instructions(
             "MCP server for iOS/macOS .xcstrings String Catalog localization.\n\
@@ -28,11 +32,11 @@ impl ServerHandler for XcStringsMcpServer {
                  into its submission (path=[] explicitly selects the root), with the captured expected_source_version. Accepted values are needs_review drafts; do not resubmit them to increase coverage. get_plurals covers \
                  plural/device/substitution chains. Legacy plural_forms/substitution_name \
                  require omitting path. Use continue_on_error=false for an atomic native batch. \
-                 Use get_context for nearby keys, get_glossary for term consistency, with advisory checks and explicit unavailable status. update_context stores authored facts with revision guards.\n\
+                 Use get_context for nearby keys, get_glossary for term consistency.\n\
                  \n\
-                 REVIEW: preview/apply sync_source_changes with expected (from input_revisions); inspect get_review_queue and get_context, then approve_translations only after reviewing the exact captured source/target versions. Restart queue offset=0 after mutations; unchanged later pages require expected_queue_version. get_coverage for statistics, validate_translations for blocking errors \
+                 REVIEW: preview/apply sync_source_changes with expected (from input_revisions); the first run in the default mode=review resets every existing translation in all locales to needs_review, so ask the user before choosing it over mode=adopt_existing; inspect get_review_queue and get_context, then approve_translations only after reviewing the exact captured source/target versions. Restart queue offset=0 after mutations; unchanged later pages require expected_queue_version. get_coverage for statistics, validate_translations for blocking errors \
                  and non-blocking warnings (format arguments, ambiguous percent prose, missing plurals), get_stale for removed keys, \
-                 get_diff for changes since last parse.\n\
+                 get_diff for source keys changed on disk (call it before other reads).\n\
                  COMPLETENESS: every required leaf must be translated or machine_translated; \
                  intentional empty text in those states is complete. Draft/missing leaves, \
                  unsupported shapes, and unknown locales remain incomplete. CLDR 48.2.1 \
@@ -56,7 +60,7 @@ impl ServerHandler for XcStringsMcpServer {
                  GLOSSARY: get_glossary/update_glossary — persists across sessions for \
                  term consistency, with advisory checks and explicit unavailable status. update_context stores authored facts with revision guards.\n\
                  \n\
-                 Pagination: batched tools return has_more/offset/total — repeat with \
+                 Pagination: batched tools return has_more/offset/total (get_review_queue: next_offset) — repeat with \
                  offset += batch_size while has_more is true, without concurrent mutations. Capture drafting worklists before writes; drafts require separate review. \
                  Source locale translations cannot be submitted or deleted.",
         )

@@ -38,6 +38,7 @@ use crate::tools::{
     translate::{SubmitTranslationsParams, handle_submit_translations},
 };
 
+mod annotations;
 mod exchange_tools;
 mod merge_tool;
 mod protocol;
@@ -66,7 +67,7 @@ impl XcStringsMcpServer {
             write_lock: Arc::new(Mutex::new(())),
             glossary_path,
             glossary_write_lock: Arc::new(Mutex::new(())),
-            tool_router,
+            tool_router: annotations::annotated(tool_router),
             prompt_router: Self::prompt_router(),
         }
     }
@@ -97,7 +98,7 @@ impl XcStringsMcpServer {
     /// Get untranslated strings for a target locale with batching support.
     #[tool(
         name = "get_untranslated",
-        description = "Get untranslated strings for one or more target locales. format_specifiers contains only definite Foundation arguments; percent-in-prose ambiguities are excluded and diagnosed during validation. Returns batched results. Capture a finite worklist before writes; drafts stay incomplete and must not be resubmitted in a loop. Each key carries source_version for expected_source_version. Each key includes all recursive leaves with typed paths, current states, completeness and diagnostics. Plural completeness uses CLDR recommendations; draft states are incomplete, translated or machine_translated explicit blanks are ready."
+        description = "List keys with incomplete translations for a locale; start here to translate. Includes plural and device keys. Each key has source_version (send as expected_source_version) and leaves; submit each leaf where required=true and complete=false, using its path. Drafts (needs_review) remain listed until approved, so read all pages before writing and do not resubmit them. Stale keys are included unmarked; check get_stale first. Keep batch_size at 40 or less: larger pages can exceed client output limits. Alternatives: get_plurals adds required plural categories, get_review_queue lists drafts to approve, get_stale lists keys removed from code."
     )]
     async fn get_untranslated(
         &self,
@@ -201,7 +202,7 @@ impl XcStringsMcpServer {
     /// Validate translations in the file for correctness.
     #[tool(
         name = "validate_translations",
-        description = "Validate simple, plural, and substitution translations with the same source resolver and format comparator used by submit_translations. Definite Foundation argument mismatches and invalid positional indices are errors, including arguments next to unspaced Han, Hiragana, Katakana, or Hangul text; named substitution forms require exact %arg tokens and reject longer Unicode words. Ambiguous percent-in-prose differences are warnings. Returns an object with reports, advisory terminology, tracking, source_changed_keys, untracked_keys and input_revisions. Also reports missing plural forms and empty values. Optionally filter by locale."
+        description = "Validate simple, plural, and substitution translations with the same source resolver and format comparator used by submit_translations. Definite Foundation argument mismatches and invalid positional indices are errors, including arguments next to unspaced Han, Hiragana, Katakana, or Hangul text; named substitution forms require exact %arg tokens and reject longer Unicode words. Ambiguous percent-in-prose differences are warnings. Returns an object with reports, advisory terminology, tracking, source_changed_keys, untracked_keys and input_revisions. Missing plural forms are errors, but only for keys already partly translated. Does not report untranslated keys, drafts or blank values; use get_untranslated. Omit locale to check all."
     )]
     async fn validate_translations_file(
         &self,
@@ -246,7 +247,7 @@ impl XcStringsMcpServer {
     /// Add a new locale to the file.
     #[tool(
         name = "add_locale",
-        description = "Add a new locale to the file. Initializes all translatable keys with empty translations (state=new). Writes the file atomically."
+        description = "Add a new locale to the file. Initializes all translatable keys with empty translations (state=new). An app built before they are filled shows blank text in that locale, so translate them before shipping. Writes the file atomically."
     )]
     async fn add_locale(
         &self,
@@ -304,7 +305,7 @@ impl XcStringsMcpServer {
     /// Compare cached file with current on-disk version.
     #[tool(
         name = "get_diff",
-        description = "Compare cached file with current on-disk version. Shows added keys, removed keys, and keys whose source language text changed. Does not track translation changes in non-source locales."
+        description = "Compare the cached file with disk to find source keys added, removed or modified outside this server, for example by Xcode. Call it before any other tool: most reads and all writes refresh the cache, after which the diff is empty. Does not report translation changes."
     )]
     async fn get_diff(
         &self,

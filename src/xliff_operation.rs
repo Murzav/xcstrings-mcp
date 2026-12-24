@@ -122,7 +122,7 @@ pub fn execute_import(
                     .is_some_and(|unit| assessment::ready(&unit.state));
                 (ready && status.freshness != SourceFreshness::Current).then_some((
                     "source_checkpoint_required",
-                    "ready XLIFF targets require a current source checkpoint",
+                    "ready XLIFF targets require a current source checkpoint: run the sync_source_changes MCP tool (preview, then apply), then import again",
                 ))
             }
         };

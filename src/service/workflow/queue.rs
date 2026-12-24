@@ -35,7 +35,7 @@ pub fn review_queue(
         None if query.offset > 0 => {
             return Err(super::invalid(
                 "queue_version_required",
-                "later pages require the first page revision",
+                "offset > 0 requires expected_queue_version: pass queue_version from the first page",
             ));
         }
         Some(expected) if expected != &queue_version => {

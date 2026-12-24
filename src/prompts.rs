@@ -102,7 +102,7 @@ impl XcStringsMcpServer {
             "You are translating iOS app strings to {locale}.\n\
             \n\
             Instructions:\n\
-            1. Call get_untranslated with locale=\"{locale}\" and batch_size={count}\n\
+            1. Call get_untranslated with locale=\"{locale}\", batch_size={count}, offset=0. Drafts stay in this list, so for the next batch add {count} to offset; never restart at 0. Skip leaves whose state is needs_review\n\
             2. For each string, translate naturally \u{2014} not word-for-word\n\
             3. Preserve the conversion, length modifier, flags, width, and precision of all definite Foundation format arguments; valid positional reordering is allowed\n\
             4. Inspect leaves and diagnostics; get_plurals details plural/device/substitution chains and required CLDR forms for {locale}\n\
@@ -113,7 +113,9 @@ impl XcStringsMcpServer {
             \n\
             Guidelines:\n\
             - Keep translations concise \u{2014} mobile UI has limited space\n\
-            - Maintain consistent terminology \u{2014} use get_glossary to check existing terms\n\
+            - Maintain consistent terminology \u{2014} call get_glossary with source_locale (source_language from parse_xcstrings) and target_locale=\"{locale}\"\n\
+            - Plural forms: write each required category as a native speaker would and keep the number placeholder in every form\n\
+            - If a string's meaning is unclear, read its comment with get_context; if it is still unclear, report it instead of guessing\n\
             - Don't translate brand names or technical identifiers\n\
             - Preserve the tone and formality level of the source text\n\
             - Fix rejected definite-argument errors before retranslating; review warnings without changing intentional percentage prose merely to silence them",
@@ -149,14 +151,14 @@ impl XcStringsMcpServer {
             \x20  - Definite Foundation argument mismatches or invalid positions: BLOCKING \u{2014} fix before submit\n\
             \x20  - Ambiguous percent-in-prose differences: WARNING \u{2014} review context; valid prose may remain unchanged\n\
             \x20  - Missing required variation leaves: HIGH \u{2014} incomplete by CLDR recommendations, distinct from compiler validity\n\
-            \x20  - Missing/draft translations: MEDIUM; intentional blank translated leaves are complete\n\
+            \x20  - Missing and draft translations are NOT reported here; use get_untranslated and get_review_queue\n\
             4. Review a sample of translated strings for quality:\n\
             \x20  - Natural language flow (not word-for-word translation)\n\
             \x20  - Consistent terminology\n\
             \x20  - Appropriate length for mobile UI\n\
             \x20  - Correct gender/number agreement\n\
-            5. Preview sync_source_changes; apply with returned expected (from input_revisions) to checkpoint source/context changes. First initialization defaults to review; choose adopt_existing only for an explicitly trusted baseline\n\
-            6. Read get_review_queue for exact paths and expected_source_version/expected_target_version. Check current source, old source evidence, terminology and get_context before approving each draft\n\
+            5. Call sync_source_changes (dry_run=true) and read report.tracking_before. If it is \"uninitialized\", STOP and ask the user: mode=\"review\" resets every existing translation in ALL locales to needs_review; mode=\"adopt_existing\" keeps their states. Then apply with the chosen mode, dry_run=false and expected=<returned input_revisions>\n\
+            6. Read get_review_queue for exact paths and expected_source_version/expected_target_version. Check current source, old source evidence, terminology and get_context before approving each draft. Leave items with an empty value alone: they are untranslated placeholders\n\
             7. Only after actual review, preview approve_translations then apply using those captured versions. It changes state only. Never approve solely to increase coverage\n\
             8. After any mutation restart the queue at offset=0; later unchanged pages require expected_queue_version. Report unresolved items and specific suggested fixes",
             locale = params.locale,
@@ -189,16 +191,15 @@ impl XcStringsMcpServer {
             Step 2: Check current state\n\
             \x20 Call get_coverage to see existing translation progress for {locale}\n\
             \x20 Call list_locales to verify {locale} exists (add_locale if needed)\n\
-            \x20 Call get_glossary for existing terminology guidance\n\
+            \x20 For terminology, call get_glossary with source_locale (source_language from parse_xcstrings) and target_locale=\"{locale}\"\n\
             \n\
             Step 3: Translate required leaves in batches\n\
             \x20 Read all get_untranslated pages for locale=\"{locale}\" before writes to capture a finite worklist and source versions\n\
             \x20 Inspect leaves and diagnostics; submit each translation with its exact path (path=[] for the root)\n\
             \x20 Preview with dry_run=true and each captured expected_source_version; submit each planned leaf once as needs_review. Preserve existing drafts for review; report unsupported diagnostics\n\
             \n\
-            Step 4: Check all variation branches\n\
-            \x20 Call get_plurals with locale=\"{locale}\"\n\
-            \x20 Complete required plural/device/substitution leaves, including supported chains, using returned typed paths\n\
+            Step 4: Check plural, device and substitution forms\n\
+            \x20 get_plurals returns keys already in your worklist, plus their required_forms. Use it to confirm no category is missing; submit only leaves with no state or state=new\n\
             \x20 Legacy plural_forms/substitution_name require omitting path; native accepted counts input requests, accepted_destinations lists concrete leaves\n\
             \x20 CLDR 48.2.1 requirements measure completeness, not Xcode's compiler minimum\n\
             \n\
@@ -209,7 +210,7 @@ impl XcStringsMcpServer {
             Step 6: Separate review and final check\n\
             \x20 Report the drafted work and get_review_queue. Use review_translations for explicit acceptance; never auto-approve to reach 100%. Call get_coverage; only claim completion after required leaves are approved and current\n\
             \x20 Intentional blank translated leaves are complete; missing/new/needs_review leaves and unknown shapes/locales are incomplete\n\
-            \x20 Call get_diff to see all changes made",
+            \x20 Summarize from accepted_destinations; get_diff does not report translation changes",
             file_path = params.file_path,
             locale = params.locale,
         );
@@ -244,7 +245,7 @@ impl XcStringsMcpServer {
             \x20   BLOCKING: definite Foundation argument mismatch or invalid position\n\
             \x20   WARNING: ambiguous percent-in-prose difference \u{2014} review, but do not rewrite valid prose solely to silence it\n\
             \x20   HIGH: missing required variation leaves \u{2014} incomplete by CLDR recommendations\n\
-            \x20   MEDIUM: missing/draft translations; intentional blank translated leaves are complete\n\
+            \x20   Missing and draft translations are NOT reported here; use get_untranslated and get_review_queue\n\
             \n\
             Step 3: Check for stale keys\n\
             \x20 Call get_stale with locale=\"{locale}\" to find removed strings\n\
@@ -349,8 +350,8 @@ impl XcStringsMcpServer {
             \x20 Include developer comments describing the context\n\
             \n\
             Step 5: Replace hardcoded strings in Swift code\n\
-            \x20 Replace each hardcoded string with String(localized: \"key.name\")\n\
-            \x20 For strings with definite Foundation format arguments, use appropriate interpolation\n\
+            \x20 Without arguments: String(localized: \"key.name\")\n\
+            \x20 With arguments, keep the key literal: String(localized: \"key.name\", defaultValue: \"Hello \\(name)\"), and add source text \"Hello %@\" (%lld for Int). Never interpolate inside the key: that changes the key\n\
             \n\
             Step 6: Validate\n\
             \x20 Call parse_xcstrings to verify the file is valid\n\
@@ -389,10 +390,10 @@ impl XcStringsMcpServer {
             "Find and remove stale/unused localization keys.\n\
             \n\
             1. Parse the file{file_instruction}\n\
-            2. Call list_locales and choose the locale to inspect\n\
+            2. Call list_locales and choose the locale to pass; stale status belongs to the key, so any one gives the same list\n\
             3. Call get_stale(locale=\"<locale>\", batch_size=100) to find keys removed from source code\n\
             4. Review each stale key with get_key and get_context to confirm it is unused\n\
-            5. Call delete_keys with confirmed stale keys\n\
+            5. Show the user the list, then call delete_keys: it removes each key in every locale and has no dry run\n\
             6. Call get_coverage and get_stale(locale=\"<locale>\", batch_size=100) to verify cleanup",
         );
 
@@ -432,7 +433,7 @@ impl XcStringsMcpServer {
             \x20 Call get_untranslated with locale=\"{locale}\" to preview the first batch\n\
             \n\
             Step 4: Check glossary\n\
-            \x20 Call get_glossary to see existing terminology guidance\n\
+            \x20 For terminology, call get_glossary with source_locale (source_language from parse_xcstrings) and target_locale=\"{locale}\"\n\
             \x20 Use consistent terminology throughout\n\
             \n\
             Step 5: Translate required leaves\n\
@@ -441,9 +442,8 @@ impl XcStringsMcpServer {
             \x20 Submit with each leaf's exact returned path and captured expected_source_version; path=[] selects the root; accepted values remain needs_review\n\
             \x20 Process each planned leaf once; stop after drafting and report get_review_queue for separate review, including unsupported diagnostics\n\
             \n\
-            Step 6: Check plural/device/substitution chains\n\
-            \x20 Call get_plurals with locale=\"{locale}\"\n\
-            \x20 Complete every required typed leaf and preserve its own format arguments and substitution metadata\n\
+            Step 6: Check plural, device and substitution forms\n\
+            \x20 get_plurals returns keys already in your worklist, plus their required_forms. Use it to confirm no category is missing; submit only leaves with no state or state=new, and keep each leaf's own format arguments\n\
             \x20 Use CLDR 48.2.1 requirements; legacy plural_forms/substitution_name must not be combined with path\n\
             \n\
             Step 7: Validate and finalize\n\
