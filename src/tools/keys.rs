@@ -4,10 +4,10 @@ use tokio::sync::Mutex;
 
 use crate::error::XcStringsError;
 use crate::io::FileStore;
-use crate::service::{formatter, keys, parser};
-use crate::tools::parse::CachedFile;
-use crate::tools::resolve_file;
+use crate::service::keys;
+use crate::tools::edit::edit_active_catalog;
 use crate::tools::{FileCache, mcp_log};
+use crate::workflow_operation::edit::Change;
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub(crate) struct DeleteKeysParams {
@@ -30,31 +30,18 @@ pub(crate) async fn handle_delete_keys(
     write_lock: &Mutex<()>,
     params: DeleteKeysParams,
 ) -> Result<serde_json::Value, XcStringsError> {
-    let (path, _file) = resolve_file(store, cache, params.file_path.as_deref()).await?;
-
-    let _write_guard = write_lock.lock().await;
-
-    let raw = store.read(&path)?;
-    let mut fresh_file = parser::parse(&raw)?;
-
-    let svc_result = keys::delete_keys(&mut fresh_file, &params.keys);
-
-    if !svc_result.deleted.is_empty() {
-        let formatted = formatter::format_xcstrings(&fresh_file)?;
-        store.write(&path, &formatted)?;
-
-        let mtime = store.modified_time(&path)?;
-        let identity = store.file_identity(&path)?;
-        let mut guard = cache.lock().await;
-        guard.insert(
-            identity,
-            CachedFile {
-                path,
-                content: fresh_file,
-                modified: mtime,
-            },
-        );
-    }
+    let svc_result = edit_active_catalog(
+        store,
+        cache,
+        write_lock,
+        params.file_path.as_deref(),
+        |catalog| {
+            let value = keys::delete_keys(catalog, &params.keys);
+            let write = !value.deleted.is_empty();
+            Ok(Change { value, write })
+        },
+    )
+    .await?;
 
     mcp_log(&format!(
         "Deleted {} keys ({} not found)",
@@ -92,29 +79,17 @@ pub(crate) async fn handle_rename_key(
     write_lock: &Mutex<()>,
     params: RenameKeyParams,
 ) -> Result<serde_json::Value, XcStringsError> {
-    let (path, _file) = resolve_file(store, cache, params.file_path.as_deref()).await?;
-
-    let _write_guard = write_lock.lock().await;
-
-    let raw = store.read(&path)?;
-    let mut fresh_file = parser::parse(&raw)?;
-
-    let svc_result = keys::rename_key(&mut fresh_file, &params.old_key, &params.new_key)?;
-
-    let formatted = formatter::format_xcstrings(&fresh_file)?;
-    store.write(&path, &formatted)?;
-
-    let mtime = store.modified_time(&path)?;
-    let identity = store.file_identity(&path)?;
-    let mut guard = cache.lock().await;
-    guard.insert(
-        identity,
-        CachedFile {
-            path,
-            content: fresh_file,
-            modified: mtime,
+    let svc_result = edit_active_catalog(
+        store,
+        cache,
+        write_lock,
+        params.file_path.as_deref(),
+        |catalog| {
+            let value = keys::rename_key(catalog, &params.old_key, &params.new_key)?;
+            Ok(Change { value, write: true })
         },
-    );
+    )
+    .await?;
 
     mcp_log(&format!(
         "Renamed key '{}' to '{}'",
@@ -152,37 +127,20 @@ pub(crate) async fn handle_delete_translations(
     write_lock: &Mutex<()>,
     params: DeleteTranslationsParams,
 ) -> Result<serde_json::Value, XcStringsError> {
-    let (path, _file) = resolve_file(store, cache, params.file_path.as_deref()).await?;
-
-    let _write_guard = write_lock.lock().await;
-
-    let raw = store.read(&path)?;
-    let mut fresh_file = parser::parse(&raw)?;
-    let source_language = fresh_file.source_language.clone();
-
-    let svc_result = keys::delete_translations(
-        &mut fresh_file,
-        &params.keys,
-        &params.locale,
-        &source_language,
-    )?;
-
-    if !svc_result.reset.is_empty() {
-        let formatted = formatter::format_xcstrings(&fresh_file)?;
-        store.write(&path, &formatted)?;
-
-        let mtime = store.modified_time(&path)?;
-        let identity = store.file_identity(&path)?;
-        let mut guard = cache.lock().await;
-        guard.insert(
-            identity,
-            CachedFile {
-                path,
-                content: fresh_file,
-                modified: mtime,
-            },
-        );
-    }
+    let svc_result = edit_active_catalog(
+        store,
+        cache,
+        write_lock,
+        params.file_path.as_deref(),
+        |catalog| {
+            let source_language = catalog.source_language.clone();
+            let value =
+                keys::delete_translations(catalog, &params.keys, &params.locale, &source_language)?;
+            let write = !value.reset.is_empty();
+            Ok(Change { value, write })
+        },
+    )
+    .await?;
 
     mcp_log(&format!(
         "Deleted translations for locale '{}': {} reset, {} not found",

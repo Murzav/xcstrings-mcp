@@ -14,9 +14,9 @@ use crate::service::strings_parser::{
     DiscoveredStringsFile, StringsFileType, discover_strings_files, extract_locale_from_path,
 };
 
-use crate::service::{formatter, parser};
-use crate::tools::parse::CachedFile;
+use crate::tools::edit::refresh_cache;
 use crate::tools::{FileCache, mcp_log};
+use crate::workflow_operation::edit::{read_optional_catalog, replace_catalog};
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub(crate) struct ImportStringsParams {
@@ -143,18 +143,14 @@ pub(crate) async fn handle_import_strings(
     warnings.extend(sources.warnings);
 
     // 4. Handle existing file merge mode setup
-    let existing = if store.exists(&output_path) {
-        let existing_raw = store.read(&output_path)?;
-        Some(parser::parse(&existing_raw)?)
-    } else {
-        None
-    };
+    let _write_guard = write_lock.lock().await;
+    let output = read_optional_catalog(store, &output_path)?;
 
     // 5. Build xcstrings from legacy data
     let result = migrate::build_xcstrings_from_legacy_with_state(
         &params.source_language,
         &sources.locales,
-        existing,
+        output.catalog,
         params.extraction_state,
     )?;
 
@@ -183,22 +179,14 @@ pub(crate) async fn handle_import_strings(
     }
 
     // 7. Write
-    let _write_guard = write_lock.lock().await;
-    let formatted = formatter::format_xcstrings(&xcstrings_file)?;
-    store.write(&output_path, &formatted)?;
-
-    // Update cache
-    let mtime = store.modified_time(&output_path)?;
+    replace_catalog(
+        store,
+        &output_path,
+        output.bytes.as_deref(),
+        &xcstrings_file,
+    )?;
     let identity = store.file_identity(&output_path)?;
-    let mut guard = cache.lock().await;
-    guard.insert(
-        identity,
-        CachedFile {
-            path: output_path,
-            content: xcstrings_file,
-            modified: mtime,
-        },
-    );
+    refresh_cache(store, cache, &identity, &output_path, xcstrings_file).await;
 
     mcp_log(&format!(
         "Imported {total_keys} keys ({plural_keys} plural)"

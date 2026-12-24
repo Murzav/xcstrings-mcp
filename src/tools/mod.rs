@@ -3,6 +3,9 @@ mod cache_alias_tests;
 pub(crate) mod coverage;
 pub(crate) mod create;
 pub(crate) mod diff;
+pub(crate) mod edit;
+#[cfg(test)]
+mod edit_race_tests;
 pub(crate) mod extract;
 pub(crate) mod files;
 pub(crate) mod glossary;

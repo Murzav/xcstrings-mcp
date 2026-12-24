@@ -99,7 +99,7 @@ pub enum XcStringsError {
     ConditionalWriteUnsupported { path: PathBuf },
 
     #[error(
-        "conditional write conflict for {path}: expected_exists={expected_exists}, actual_exists={actual_exists}"
+        "conditional write conflict: {path} changed after it was read and was not overwritten; read it again and retry (expected_exists={expected_exists}, actual_exists={actual_exists})"
     )]
     ConditionalWriteConflict {
         path: PathBuf,

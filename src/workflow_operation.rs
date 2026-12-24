@@ -1,5 +1,6 @@
 //! Fresh catalog/workflow snapshots and guarded single-file commits.
 //! Source snapshots are portable; operation tokens use canonical catalog identity.
+pub mod edit;
 pub mod read;
 pub mod sync;
 use std::path::{Path, PathBuf};

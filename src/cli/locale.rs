@@ -2,9 +2,12 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use serde::Serialize;
+use xcstrings_mcp::io::fs::FsFileStore;
 use xcstrings_mcp::service::locale;
+use xcstrings_mcp::workflow_operation::edit::{Change, edit_catalog};
+use xcstrings_mcp::{XcStringsError, XcStringsFile};
 
-use super::common::{EXIT_OK, handle_error, load_file, save_file};
+use super::common::{EXIT_OK, handle_error, resolve_file};
 
 #[derive(Serialize)]
 struct AddLocaleResult {
@@ -20,13 +23,27 @@ struct RemoveLocaleResult {
     dry_run: bool,
 }
 
-pub fn run_add(locale_code: String, file: Option<PathBuf>, dry_run: bool, json: bool) -> ExitCode {
-    let (path, mut parsed) = match load_file(file) {
-        Ok(v) => v,
-        Err(e) => return handle_error(e),
-    };
+/// Apply `change`, which returns a count to report; a dry run only counts.
+fn edit(
+    file: Option<PathBuf>,
+    dry_run: bool,
+    change: impl Fn(&mut XcStringsFile) -> Result<usize, XcStringsError>,
+) -> Result<usize, XcStringsError> {
+    let path = resolve_file(file)?;
+    let outcome = edit_catalog(&FsFileStore::new(), &path, |catalog| {
+        Ok(Change {
+            value: change(catalog)?,
+            write: !dry_run,
+        })
+    })?;
+    Ok(outcome.value)
+}
 
-    match locale::add_locale(&mut parsed, &locale_code) {
+pub fn run_add(locale_code: String, file: Option<PathBuf>, dry_run: bool, json: bool) -> ExitCode {
+    let result = edit(file, dry_run, |catalog| {
+        locale::add_locale(catalog, &locale_code)
+    });
+    match result {
         Ok(count) => {
             if json {
                 let result = AddLocaleResult {
@@ -47,10 +64,6 @@ pub fn run_add(locale_code: String, file: Option<PathBuf>, dry_run: bool, json: 
                 eprintln!("Added locale '{locale_code}': {count} keys initialized");
             }
 
-            if !dry_run && let Err(e) = save_file(&path, &parsed) {
-                return handle_error(e);
-            }
-
             ExitCode::from(EXIT_OK)
         }
         Err(e) => handle_error(e),
@@ -63,14 +76,11 @@ pub fn run_remove(
     dry_run: bool,
     json: bool,
 ) -> ExitCode {
-    let (path, mut parsed) = match load_file(file) {
-        Ok(v) => v,
-        Err(e) => return handle_error(e),
-    };
-
-    let source_language = parsed.source_language.clone();
-
-    match locale::remove_locale(&mut parsed, &locale_code, &source_language) {
+    let result = edit(file, dry_run, |catalog| {
+        let source_language = catalog.source_language.clone();
+        locale::remove_locale(catalog, &locale_code, &source_language)
+    });
+    match result {
         Ok(count) => {
             if json {
                 let result = RemoveLocaleResult {
@@ -89,10 +99,6 @@ pub fn run_remove(
                 eprintln!("Would remove locale '{locale_code}': {count} entries affected");
             } else {
                 eprintln!("Removed locale '{locale_code}': {count} entries affected");
-            }
-
-            if !dry_run && let Err(e) = save_file(&path, &parsed) {
-                return handle_error(e);
             }
 
             ExitCode::from(EXIT_OK)

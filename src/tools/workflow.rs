@@ -86,22 +86,14 @@ pub(crate) async fn refresh_after_write(
     snapshot: &CatalogSnapshot,
     candidate: crate::XcStringsFile,
 ) {
-    match store.modified_time(&snapshot.identity) {
-        Ok(modified) => cache.lock().await.insert(
-            snapshot.identity.clone(),
-            CachedFile {
-                path: snapshot.display_path.clone(),
-                content: candidate,
-                modified,
-            },
-        ),
-        Err(error) => {
-            cache.lock().await.files.remove(&snapshot.identity);
-            super::mcp_log(&format!(
-                "Catalog saved; invalidating cache after metadata failure: {error}"
-            ));
-        }
-    }
+    super::edit::refresh_cache(
+        store,
+        cache,
+        &snapshot.identity,
+        &snapshot.display_path,
+        candidate,
+    )
+    .await;
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
