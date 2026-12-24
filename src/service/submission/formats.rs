@@ -1,9 +1,9 @@
 use crate::model::specifier::{
-    FormatComparison, FormatComparisonIssue, FormatScope, LeafText, compare_formats,
-    compare_leaf_texts, substitution_placeholder_ranges,
+    FormatComparison, FormatComparisonIssue, FormatScope, LeafText, ReferencedForms,
+    compare_formats, compare_leaf_texts, substitution_placeholder_ranges,
 };
 use crate::model::xcstrings::{
-    Localization, Substitution, paths::LeafStep, references::substitution_references,
+    Localization, Substitution, Variations, paths::LeafStep, references::substitution_references,
 };
 
 /// The texts and substitution metadata one leaf is checked against.
@@ -134,6 +134,7 @@ fn expand<'t, 'a>(
     metadata: &impl Fn(&str) -> Option<&'a Substitution>,
 ) -> Result<LeafText<'t>, String> {
     let mut replacements = Vec::new();
+    let mut substitutions = Vec::new();
     for reference in substitution_references(text)? {
         let (position, specifier) = number(&reference.name, metadata)?;
         if reference.position.is_some_and(|actual| actual != position) {
@@ -146,6 +147,17 @@ fn expand<'t, 'a>(
             reference.start..reference.end,
             format!("%{position}${specifier}"),
         ));
+        if own.is_none() {
+            let variations = metadata(&reference.name).and_then(|sub| sub.variations.as_ref());
+            let mut forms = Vec::new();
+            for form in variations.map(form_texts).unwrap_or_default() {
+                forms.push(expand(form, Some((position, specifier)), metadata)?.expanded);
+            }
+            substitutions.push(ReferencedForms {
+                position,
+                texts: forms,
+            });
+        }
     }
     if let Some((position, specifier)) = own {
         for range in substitution_placeholder_ranges(text) {
@@ -160,5 +172,19 @@ fn expand<'t, 'a>(
     Ok(LeafText {
         raw: text,
         expanded,
+        substitutions,
     })
+}
+
+fn form_texts(variations: &Variations) -> Vec<&str> {
+    let plural = variations.plural.iter().flat_map(|forms| forms.values());
+    let device = variations.device.iter().flat_map(|forms| forms.values());
+    plural
+        .chain(device)
+        .flat_map(|node| {
+            let nested = node.variations.as_ref().map(form_texts).unwrap_or_default();
+            let own = node.string_unit.as_ref().map(|unit| unit.value.as_str());
+            own.into_iter().chain(nested)
+        })
+        .collect()
 }
