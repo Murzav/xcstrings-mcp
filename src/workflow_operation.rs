@@ -1,6 +1,8 @@
 //! Fresh catalog/workflow snapshots and guarded single-file commits.
 //! Source snapshots are portable; operation tokens use canonical catalog identity.
+pub mod edit;
 pub mod read;
+pub mod rename;
 pub mod sync;
 use std::path::{Path, PathBuf};
 
@@ -13,6 +15,7 @@ use crate::model::{workflow::WorkflowDocument, xcstrings::XcStringsFile};
 use crate::service::{formatter, parser, workflow};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct InputRevisions {
     pub catalog: String,
     pub workflow: String,

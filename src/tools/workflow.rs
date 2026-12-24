@@ -8,12 +8,12 @@ use tokio::sync::Mutex;
 use super::{FileCache, parse::CachedFile};
 use crate::model::{
     context::ContextEdit,
-    workflow::{ApprovalRequest, ReviewQuery},
+    workflow::{ApprovalRequest, ReviewQuery, ReviewReason, SyncMode},
 };
 use crate::service::{context, workflow};
 use crate::workflow_operation::{
     CatalogSnapshot, InputRevisions,
-    sync::{SyncRequest, synchronize},
+    sync::{SyncRequest, default_dry_run, synchronize},
 };
 use crate::{FileStore, XcStringsError};
 
@@ -86,30 +86,36 @@ pub(crate) async fn refresh_after_write(
     snapshot: &CatalogSnapshot,
     candidate: crate::XcStringsFile,
 ) {
-    match store.modified_time(&snapshot.identity) {
-        Ok(modified) => cache.lock().await.insert(
-            snapshot.identity.clone(),
-            CachedFile {
-                path: snapshot.display_path.clone(),
-                content: candidate,
-                modified,
-            },
-        ),
-        Err(error) => {
-            cache.lock().await.files.remove(&snapshot.identity);
-            super::mcp_log(&format!(
-                "Catalog saved; invalidating cache after metadata failure: {error}"
-            ));
-        }
-    }
+    super::edit::refresh_cache(
+        store,
+        cache,
+        &snapshot.identity,
+        &snapshot.display_path,
+        candidate,
+    )
+    .await;
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct ReviewQueueParams {
     #[serde(default)]
     pub file_path: Option<String>,
-    #[serde(flatten)]
-    pub query: ReviewQuery,
+    // Listed here because serde cannot refuse unknown fields next to `flatten`.
+    #[serde(default)]
+    pub locale: Option<String>,
+    #[serde(default)]
+    pub reasons: Vec<ReviewReason>,
+    #[serde(default = "default_review_batch_size")]
+    pub batch_size: usize,
+    #[serde(default)]
+    pub offset: usize,
+    #[serde(default)]
+    pub expected_queue_version: Option<String>,
+}
+
+fn default_review_batch_size() -> usize {
+    ReviewQuery::default().batch_size
 }
 
 pub(crate) async fn handle_review_queue(
@@ -122,12 +128,19 @@ pub(crate) async fn handle_review_queue(
         snapshot.identity_text()?,
         &snapshot.catalog,
         &snapshot.workflow,
-        &params.query,
+        &ReviewQuery {
+            locale: params.locale,
+            reasons: params.reasons,
+            batch_size: params.batch_size,
+            offset: params.offset,
+            expected_queue_version: params.expected_queue_version,
+        },
     )?;
     Ok(serde_json::to_value(page)?)
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct ApproveTranslationsParams {
     #[serde(default)]
     pub file_path: Option<String>,
@@ -172,11 +185,17 @@ pub(crate) async fn handle_approve_translations(
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct SyncSourceParams {
     #[serde(default)]
     pub file_path: Option<String>,
-    #[serde(flatten)]
-    pub request: SyncRequest,
+    // Listed here because serde cannot refuse unknown fields next to `flatten`.
+    #[serde(default)]
+    pub mode: SyncMode,
+    #[serde(default = "default_dry_run")]
+    pub dry_run: bool,
+    #[serde(default)]
+    pub expected: Option<InputRevisions>,
 }
 
 pub(crate) async fn handle_sync_source_changes(
@@ -188,7 +207,12 @@ pub(crate) async fn handle_sync_source_changes(
     let _guard = write_lock.lock().await;
     let path = resolve_path(cache, params.file_path.as_deref()).await?;
     let identity = store.file_identity(&path)?;
-    let result = synchronize(store, &path, &params.request)?;
+    let request = SyncRequest {
+        mode: params.mode,
+        dry_run: params.dry_run,
+        expected: params.expected,
+    };
+    let result = synchronize(store, &path, &request)?;
     if result.catalog_written {
         // Even if checkpoint phase failed, the catalog changed. Evict rather than
         // presenting the pre-invalidation cached state as current.
@@ -205,6 +229,7 @@ pub(crate) async fn handle_sync_source_changes(
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct UpdateContextParams {
     #[serde(default)]
     pub file_path: Option<String>,

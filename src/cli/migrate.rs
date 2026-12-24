@@ -9,7 +9,7 @@ use xcstrings_mcp::service::migrate::{self, FileSelection, parse_sources, select
 use xcstrings_mcp::service::strings_parser::{
     DiscoveredStringsFile, StringsFileType, discover_strings_files, extract_locale_from_path,
 };
-use xcstrings_mcp::service::{formatter, parser};
+use xcstrings_mcp::workflow_operation::edit::{read_optional_catalog, replace_catalog};
 
 use super::common::{EXIT_OK, handle_error};
 
@@ -132,25 +132,25 @@ fn execute(options: MigrateOptions, json: bool) -> Result<ExitCode, XcStringsErr
     parse_warnings.extend(sources.warnings);
 
     // 4. Handle existing file (merge mode)
-    let existing = if store.exists(&output) {
-        let raw = store.read(&output)?;
-        Some(parser::parse(&raw)?)
-    } else {
-        None
-    };
+    let target = read_optional_catalog(&store, &output)?;
 
     // 5. Build xcstrings
     let result = migrate::build_xcstrings_from_legacy_with_state(
         &source_language,
         &sources.locales,
-        existing,
+        target.catalog,
         extraction_state,
     )?;
 
     let mut all_warnings = parse_warnings;
     all_warnings.extend(result.warnings);
 
-    // 6. Output
+    // 6. Write before reporting, so a refused write never reads as success
+    if !dry_run {
+        replace_catalog(&store, &output, target.bytes.as_deref(), &result.file)?;
+    }
+
+    // 7. Output
     if json {
         #[derive(serde::Serialize)]
         struct JsonOutput {
@@ -200,14 +200,6 @@ fn execute(options: MigrateOptions, json: bool) -> Result<ExitCode, XcStringsErr
             eprintln!("Output: {}", output.display());
         }
     }
-
-    if dry_run {
-        return Ok(ExitCode::from(EXIT_OK));
-    }
-
-    // 7. Write
-    let formatted = formatter::format_xcstrings(&result.file)?;
-    store.write(&output, &formatted)?;
 
     Ok(ExitCode::from(EXIT_OK))
 }

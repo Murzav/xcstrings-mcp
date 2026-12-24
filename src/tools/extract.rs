@@ -17,6 +17,7 @@ fn default_batch_size() -> usize {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct GetUntranslatedParams {
     /// Path to .xcstrings file (optional if already parsed)
     #[serde(default)]
@@ -83,6 +84,7 @@ pub(crate) async fn handle_get_untranslated(
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct GetStaleParams {
     /// Path to .xcstrings file (optional if already parsed)
     #[serde(default)]
@@ -140,6 +142,7 @@ pub(crate) async fn handle_get_stale(
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct SearchKeysParams {
     /// Path to .xcstrings file (optional if already parsed)
     #[serde(default)]
@@ -204,6 +207,7 @@ pub(crate) async fn handle_search_keys(
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct GetKeyParams {
     /// Path to .xcstrings file (optional if already parsed)
     #[serde(default)]

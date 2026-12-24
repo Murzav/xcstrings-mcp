@@ -6,14 +6,15 @@ use tokio::sync::Mutex;
 
 use crate::error::XcStringsError;
 use crate::io::FileStore;
-use crate::service::{creator, formatter, parser};
-use crate::tools::parse::CachedFile;
-use crate::tools::resolve_file;
+use crate::service::creator;
+use crate::tools::edit::{edit_active_catalog, refresh_cache};
 use crate::tools::{FileCache, mcp_log};
+use crate::workflow_operation::edit::{Change, replace_catalog};
 
 // ── create_xcstrings ──
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct CreateXcStringsParams {
     /// Full path for the new .xcstrings file
     pub file_path: String,
@@ -46,21 +47,16 @@ pub(crate) async fn handle_create_xcstrings(
     let file = creator::create_empty_file(&params.source_language)?;
 
     store.create_parent_dirs(&path)?;
-    let formatted = formatter::format_xcstrings(&file)?;
-    store.write(&path, &formatted)?;
+    // Another process may create the file after the check above.
+    replace_catalog(store, &path, None, &file).map_err(|error| match error {
+        XcStringsError::ConditionalWriteConflict { .. } => {
+            XcStringsError::FileAlreadyExists { path: path.clone() }
+        }
+        other => other,
+    })?;
 
-    // Update cache
-    let mtime = store.modified_time(&path)?;
     let identity = store.file_identity(&path)?;
-    let mut guard = cache.lock().await;
-    guard.insert(
-        identity,
-        CachedFile {
-            path: path.clone(),
-            content: file,
-            modified: mtime,
-        },
-    );
+    refresh_cache(store, cache, &identity, &path, file).await;
 
     mcp_log(&format!("Created {}", params.file_path));
 
@@ -74,6 +70,7 @@ pub(crate) async fn handle_create_xcstrings(
 // ── add_keys ──
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct AddKeysParams {
     /// Path to .xcstrings file (optional if already parsed)
     #[serde(default)]
@@ -83,6 +80,7 @@ pub(crate) struct AddKeysParams {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct AddKeyEntry {
     /// Localization key name
     pub key: String,
@@ -105,14 +103,6 @@ pub(crate) async fn handle_add_keys(
     write_lock: &Mutex<()>,
     params: AddKeysParams,
 ) -> Result<serde_json::Value, XcStringsError> {
-    let (path, _file) = resolve_file(store, cache, params.file_path.as_deref()).await?;
-
-    let _write_guard = write_lock.lock().await;
-
-    // Re-read fresh from disk
-    let raw = store.read(&path)?;
-    let mut fresh_file = parser::parse(&raw)?;
-
     let requests: Vec<creator::AddKeyRequest> = params
         .keys
         .iter()
@@ -123,24 +113,17 @@ pub(crate) async fn handle_add_keys(
         })
         .collect();
 
-    let add_result = creator::add_keys(&mut fresh_file, &requests);
-
-    // Format and write
-    let formatted = formatter::format_xcstrings(&fresh_file)?;
-    store.write(&path, &formatted)?;
-
-    // Update cache
-    let mtime = store.modified_time(&path)?;
-    let identity = store.file_identity(&path)?;
-    let mut guard = cache.lock().await;
-    guard.insert(
-        identity,
-        CachedFile {
-            path,
-            content: fresh_file,
-            modified: mtime,
+    let add_result = edit_active_catalog(
+        store,
+        cache,
+        write_lock,
+        params.file_path.as_deref(),
+        |catalog| {
+            let value = creator::add_keys(catalog, &requests);
+            Ok(Change { value, write: true })
         },
-    );
+    )
+    .await?;
 
     mcp_log(&format!(
         "Added {} keys, skipped {}",
@@ -158,6 +141,7 @@ pub(crate) async fn handle_add_keys(
 // ── update_comments ──
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct UpdateCommentsParams {
     /// Path to .xcstrings file (optional if already parsed)
     #[serde(default)]
@@ -167,6 +151,7 @@ pub(crate) struct UpdateCommentsParams {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct CommentEntry {
     /// Localization key name
     pub key: String,
@@ -185,35 +170,23 @@ pub(crate) async fn handle_update_comments(
     write_lock: &Mutex<()>,
     params: UpdateCommentsParams,
 ) -> Result<serde_json::Value, XcStringsError> {
-    let (path, _file) = resolve_file(store, cache, params.file_path.as_deref()).await?;
-
-    let _write_guard = write_lock.lock().await;
-
-    let raw = store.read(&path)?;
-    let mut fresh_file = parser::parse(&raw)?;
-
     let updates: Vec<(String, String)> = params
         .comments
         .iter()
         .map(|e| (e.key.clone(), e.comment.clone()))
         .collect();
 
-    let updated = creator::update_comments(&mut fresh_file, &updates);
-
-    let formatted = formatter::format_xcstrings(&fresh_file)?;
-    store.write(&path, &formatted)?;
-
-    let mtime = store.modified_time(&path)?;
-    let identity = store.file_identity(&path)?;
-    let mut guard = cache.lock().await;
-    guard.insert(
-        identity,
-        CachedFile {
-            path,
-            content: fresh_file,
-            modified: mtime,
+    let updated = edit_active_catalog(
+        store,
+        cache,
+        write_lock,
+        params.file_path.as_deref(),
+        |catalog| {
+            let value = creator::update_comments(catalog, &updates);
+            Ok(Change { value, write: true })
         },
-    );
+    )
+    .await?;
 
     mcp_log(&format!("Updated {updated} comments"));
 

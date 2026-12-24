@@ -10,6 +10,7 @@ use crate::service::{diff, parser};
 use crate::tools::FileCache;
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct GetDiffParams {
     /// Path to .xcstrings file (optional if already parsed)
     #[serde(default)]
