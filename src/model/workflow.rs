@@ -7,7 +7,7 @@ use super::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct WorkflowDocument {
@@ -42,7 +42,9 @@ pub struct SourceBaseline {
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(transparent)]
-pub struct SourceSnapshot(pub Value);
+/// Shared, because one source belongs to a review of every language: copying it
+/// would let a small sidecar expand to gigabytes. Clones are cheap.
+pub struct SourceSnapshot(pub Arc<Value>);
 
 /// Bounded source-change evidence for observed content, not a creation receipt.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

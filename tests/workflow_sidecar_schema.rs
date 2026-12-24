@@ -91,7 +91,8 @@ fn pending_reviews_are_stored_once_per_key_and_source() {
                         {"locale": "fr", "target_content_version": version('b')}
                     ]},
                     {"old_source": null, "new_source": snapshot("delete", "Erase"), "targets": [
-                        {"locale": "it", "target_content_version": version('c'), "futureRecord": 7}
+                        {"locale": "it", "target_content_version": version('c'),
+                         "extra": {"futureRecord": 7}}
                     ]}
                 ],
                 "save": [
@@ -217,4 +218,164 @@ fn version_1_file_with_version_2_groups_is_refused() {
         error(&json!({"version": 1, "pending_review_groups": {}})),
         "invalid format: invalid_pending_review: \"pending_review_groups\" does not belong to this workflow version"
     );
+}
+
+/// Version 1 keeps unknown members next to these names, version 2 has others.
+const RESERVED: [&str; 8] = [
+    "key",
+    "locale",
+    "path",
+    "targets",
+    "extra",
+    "future",
+    "state",
+    "pending_review",
+];
+
+#[test]
+fn unknown_version_1_members_named_like_version_2_ones_survive() {
+    let mut old = serde_json::to_value(document()).unwrap();
+    for (index, name) in RESERVED.iter().enumerate() {
+        old["pending_review"][0][*name] = json!({"unknown": index});
+    }
+    let model = workflow::parse_document(&old.to_string()).unwrap();
+    assert_eq!(model.pending_review[0].extra.len(), RESERVED.len());
+
+    let text = workflow::format_document(&model).unwrap();
+
+    assert_eq!(workflow::parse_document(&text).unwrap(), model);
+}
+
+#[test]
+fn version_1_names_inside_a_version_2_target_are_refused() {
+    let names = [
+        "destination",
+        "old_source",
+        "new_source",
+        "target_content_version",
+    ];
+    for name in names {
+        let mut raw = packed(&document());
+        raw["pending_review_groups"]["delete"][0]["targets"][0]["extra"] = json!({name: 1});
+        assert_eq!(
+            error(&raw),
+            format!(
+                "invalid format: invalid_pending_review: unknown data may not use the name {name:?}"
+            )
+        );
+    }
+}
+
+#[test]
+fn unknown_member_next_to_the_target_fields_is_refused_not_dropped() {
+    let mut raw = packed(&document());
+    raw["pending_review_groups"]["delete"][0]["targets"][0]["future"] = json!(1);
+    assert!(error(&raw).contains("unknown field `future`"));
+}
+
+mod properties {
+    use super::*;
+    use proptest::prelude::*;
+    use std::collections::BTreeMap;
+
+    fn unknown() -> impl Strategy<Value = BTreeMap<String, Value>> {
+        let value = prop_oneof![
+            Just(Value::Null),
+            any::<bool>().prop_map(Value::from),
+            any::<i64>().prop_map(Value::from),
+            ".{0,6}".prop_map(Value::from),
+            proptest::collection::vec(any::<u8>(), 0..3).prop_map(|items| json!({"a": items})),
+        ];
+        let name = prop_oneof![
+            proptest::sample::select(RESERVED.to_vec()).prop_map(str::to_owned),
+            "x[a-z]{1,4}",
+        ];
+        proptest::collection::btree_map(name, value, 0..4)
+    }
+
+    fn source(key: &'static str) -> impl Strategy<Value = SourceSnapshot> {
+        proptest::sample::select(vec!["Delete", "Erase", "Remove"])
+            .prop_map(move |text| snapshot(key, text))
+    }
+
+    fn records(key: &'static str) -> impl Strategy<Value = Vec<PendingReview>> {
+        let path = prop_oneof![
+            Just(vec![]),
+            Just(vec![LeafStep::Plural("few".into())]),
+            Just(vec![
+                LeafStep::Substitution("n".into()),
+                LeafStep::Plural("other".into())
+            ]),
+        ];
+        let record = (
+            proptest::option::of(source(key)),
+            source(key),
+            proptest::sample::select(vec!['a', 'b', '0']),
+            unknown(),
+        );
+        proptest::collection::hash_map(("[a-c]{2}", path), record, 0..6).prop_map(move |records| {
+            records
+                .into_iter()
+                .map(
+                    |((locale, path), (old_source, new_source, digit, extra))| PendingReview {
+                        old_source,
+                        new_source,
+                        target_content_version: version(digit),
+                        extra,
+                        destination: TranslationDestination {
+                            key: key.into(),
+                            locale,
+                            path,
+                        },
+                    },
+                )
+                .collect()
+        })
+    }
+
+    fn sorted(mut document: WorkflowDocument) -> WorkflowDocument {
+        document.pending_review.sort_by_key(|record| {
+            let at = &record.destination;
+            (
+                at.key.clone(),
+                at.locale.clone(),
+                json!(at.path).to_string(),
+            )
+        });
+        document
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(128))]
+        #[test]
+        fn version_1_and_2_hold_the_same_document(
+            delete in records("delete"),
+            save in records("save"),
+            baseline in proptest::option::of(source("delete")),
+            extra in unknown(),
+        ) {
+            let mut document = WorkflowDocument {
+                source_baseline: baseline.map(|source| SourceBaseline {
+                    sources: [("delete".to_owned(), source)].into(),
+                    ..Default::default()
+                }),
+                pending_review: [delete, save].concat(),
+                extra,
+                ..Default::default()
+            };
+            document.extra.remove("pending_review");
+
+            let old = serde_json::to_string(&document).unwrap();
+            let model = workflow::parse_document(&old).unwrap();
+            let text = workflow::format_document(&model).unwrap();
+            let restored = workflow::parse_document(&text).unwrap();
+
+            prop_assert_eq!(&model, &document);
+            prop_assert_eq!(&restored, &sorted(document));
+            // Groups follow the record order, so the text is stable once that is sorted.
+            let stable = workflow::format_document(&restored).unwrap();
+            let again = workflow::parse_document(&stable).unwrap();
+            prop_assert_eq!(workflow::format_document(&again).unwrap(), stable);
+        }
+    }
 }

@@ -4,12 +4,12 @@ use crate::{
     model::workflow::{SourceSnapshot, WorkflowDocument},
 };
 use serde_json::Value;
-use std::collections::HashSet;
+use std::{collections::HashSet, sync::Arc};
 
 pub fn parse_document(json: &str) -> Result<WorkflowDocument, XcStringsError> {
     let unique = crate::service::parser::parse_unique_json(json)?;
     let document = if unique.get("version").and_then(Value::as_u64) == Some(packed::VERSION) {
-        packed::unpack(unique)?
+        packed::unpack(unique, json.len())?
     } else {
         serde_json::from_value(unique)?
     };
@@ -48,6 +48,8 @@ pub(super) fn validate(document: &WorkflowDocument) -> Result<(), XcStringsError
         }
     }
     let mut destinations = HashSet::new();
+    // Shared snapshots are checked once per key, not once per translation.
+    let mut checked = HashSet::new();
     for record in &document.pending_review {
         if !destinations.insert(&record.destination) {
             return Err(super::invalid(
@@ -55,10 +57,26 @@ pub(super) fn validate(document: &WorkflowDocument) -> Result<(), XcStringsError
                 "duplicate destination",
             ));
         }
-        if let Some(old) = &record.old_source {
-            validate_snapshot(&record.destination.key, old)?;
+        let key = record.destination.key.as_str();
+        for snapshot in record.old_source.iter().chain([&record.new_source]) {
+            if checked.insert((key, Arc::as_ptr(&snapshot.0))) {
+                validate_snapshot(key, snapshot)?;
+            }
         }
-        validate_snapshot(&record.destination.key, &record.new_source)?;
+        // `PendingReview` flattens unknown data next to its own members.
+        for name in [
+            "destination",
+            "old_source",
+            "new_source",
+            "target_content_version",
+        ] {
+            if record.extra.contains_key(name) {
+                return Err(super::invalid(
+                    "invalid_pending_review",
+                    format!("unknown data may not use the name {name:?}"),
+                ));
+            }
+        }
         if !record
             .target_content_version
             .strip_prefix("target-content-v1:sha256:")
