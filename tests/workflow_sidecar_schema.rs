@@ -1,0 +1,220 @@
+//! The sidecar is committed by users: version 1 must stay readable, and version 2
+//! must hold the same evidence without a source copy per translation.
+mod workflow_support;
+use pretty_assertions::assert_eq;
+use serde_json::{Value, json};
+use workflow_support::*;
+use xcstrings_mcp::model::{translation::TranslationDestination, workflow::*, xcstrings::paths::*};
+use xcstrings_mcp::service::workflow;
+
+fn snapshot(key: &str, text: &str) -> SourceSnapshot {
+    let mut file = catalog();
+    set_source(&mut file, text);
+    workflow::source_snapshot(&file, &WorkflowDocument::default(), key).unwrap()
+}
+
+fn version(digit: char) -> String {
+    format!("target-content-v1:sha256:{}", digit.to_string().repeat(64))
+}
+
+fn pending(locale: &str, path: LeafPath, digit: char) -> PendingReview {
+    PendingReview {
+        destination: TranslationDestination {
+            key: "delete".into(),
+            locale: locale.into(),
+            path,
+        },
+        old_source: None,
+        new_source: snapshot("delete", "Delete"),
+        target_content_version: version(digit),
+        extra: Default::default(),
+    }
+}
+
+/// Baseline of `delete` plus one record for every way a record can differ.
+fn document() -> WorkflowDocument {
+    let mut document = WorkflowDocument {
+        source_baseline: Some(SourceBaseline {
+            sources: [("delete".to_owned(), snapshot("delete", "Delete"))].into(),
+            extra: [("futureBaseline".to_owned(), json!([1, 2]))].into(),
+        }),
+        extra: [("futureRoot".to_owned(), json!({"state": "keep"}))].into(),
+        ..Default::default()
+    };
+    let mut changed = pending("fr", vec![], 'b');
+    changed.old_source = Some(snapshot("delete", "Remove"));
+    let mut superseded = pending("it", vec![], 'c');
+    superseded.new_source = snapshot("delete", "Erase");
+    superseded.extra = [("futureRecord".to_owned(), json!(7))].into();
+    let mut without_baseline = pending("de", vec![], 'e');
+    without_baseline.destination.key = "save".into();
+    without_baseline.new_source = snapshot("save", "Delete");
+    document.pending_review = vec![
+        pending("de", vec![], 'a'),
+        changed,
+        superseded,
+        pending("uk", vec![LeafStep::Plural("few".into())], 'd'),
+        without_baseline,
+    ];
+    document
+}
+
+fn packed(document: &WorkflowDocument) -> Value {
+    serde_json::from_str(&workflow::format_document(document).unwrap()).unwrap()
+}
+
+fn error(json: &Value) -> String {
+    workflow::parse_document(&json.to_string())
+        .unwrap_err()
+        .to_string()
+}
+
+#[test]
+fn pending_reviews_are_stored_once_per_key_and_source() {
+    assert_eq!(
+        packed(&document()),
+        json!({
+            "version": 2,
+            "source_baseline": {
+                "sources": {"delete": snapshot("delete", "Delete")},
+                "futureBaseline": [1, 2]
+            },
+            "contexts": {},
+            "pending_review_groups": {
+                "delete": [
+                    {"old_source": null, "targets": [
+                        {"locale": "de", "target_content_version": version('a')},
+                        {"locale": "uk", "path": [{"plural": "few"}],
+                         "target_content_version": version('d')}
+                    ]},
+                    {"old_source": snapshot("delete", "Remove"), "targets": [
+                        {"locale": "fr", "target_content_version": version('b')}
+                    ]},
+                    {"old_source": null, "new_source": snapshot("delete", "Erase"), "targets": [
+                        {"locale": "it", "target_content_version": version('c'), "futureRecord": 7}
+                    ]}
+                ],
+                "save": [
+                    {"old_source": null, "new_source": snapshot("save", "Delete"), "targets": [
+                        {"locale": "de", "target_content_version": version('e')}
+                    ]}
+                ]
+            },
+            "futureRoot": {"state": "keep"}
+        })
+    );
+}
+
+#[test]
+fn version_2_reads_back_as_the_same_document() {
+    let text = workflow::format_document(&document()).unwrap();
+    let restored = workflow::parse_document(&text).unwrap();
+
+    assert_eq!(restored, document());
+    assert_eq!(workflow::format_document(&restored).unwrap(), text);
+}
+
+#[test]
+fn version_1_file_with_pending_reviews_reads_as_the_same_document() {
+    // The model serializes as version 1, the exact layout that 3.x wrote.
+    let old = serde_json::to_value(document()).unwrap();
+    assert_eq!(old["version"], 1);
+    assert_eq!(
+        old["pending_review"][0],
+        json!({
+            "destination": {"key": "delete", "locale": "de", "path": []},
+            "old_source": null,
+            "new_source": snapshot("delete", "Delete"),
+            "target_content_version": version('a')
+        })
+    );
+
+    let restored = workflow::parse_document(&old.to_string()).unwrap();
+
+    assert_eq!(restored, document());
+}
+
+#[test]
+fn document_without_pending_reviews_stays_in_version_1_for_older_servers() {
+    let mut document = document();
+    document.pending_review.clear();
+
+    assert_eq!(
+        packed(&document),
+        json!({
+            "version": 1,
+            "source_baseline": {
+                "sources": {"delete": snapshot("delete", "Delete")},
+                "futureBaseline": [1, 2]
+            },
+            "contexts": {},
+            "pending_review": [],
+            "futureRoot": {"state": "keep"}
+        })
+    );
+}
+
+#[test]
+fn another_language_adds_no_source_copy() {
+    let mut document = document();
+    document.pending_review.truncate(1);
+    let count = |document: &WorkflowDocument| {
+        workflow::format_document(document)
+            .unwrap()
+            .matches("Destructive button")
+            .count()
+    };
+    assert_eq!(count(&document), 1);
+
+    document.pending_review.push(pending("fr", vec![], 'b'));
+
+    assert_eq!(count(&document), 1);
+}
+
+#[test]
+fn ambiguous_or_incomplete_version_2_files_are_refused() {
+    let valid = packed(&document());
+
+    let mut orphan = valid.clone();
+    orphan["pending_review_groups"]["save"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("new_source");
+    assert_eq!(
+        error(&orphan),
+        "invalid format: invalid_pending_review: key \"save\" has neither a new source nor a baseline"
+    );
+
+    let mut both = valid.clone();
+    both["pending_review"] = json!([]);
+    assert_eq!(
+        error(&both),
+        "invalid format: invalid_pending_review: \"pending_review\" does not belong to this workflow version"
+    );
+
+    let mut unknown = valid.clone();
+    unknown["pending_review_groups"]["save"][0]["future"] = json!(1);
+    assert!(error(&unknown).contains("unknown field `future`"));
+
+    let mut duplicate = valid.clone();
+    duplicate["pending_review_groups"]["delete"][1]["targets"][0]["locale"] = json!("de");
+    assert_eq!(
+        error(&duplicate),
+        "invalid format: duplicate_pending_review: duplicate destination"
+    );
+
+    let mut foreign = valid;
+    foreign["pending_review_groups"]["delete"][1]["old_source"]["key"] = json!("save");
+    assert_eq!(
+        error(&foreign),
+        "invalid format: invalid_source_snapshot: malformed snapshot for key \"delete\""
+    );
+}
+
+#[test]
+fn version_1_file_with_version_2_groups_is_refused() {
+    assert_eq!(
+        error(&json!({"version": 1, "pending_review_groups": {}})),
+        "invalid format: invalid_pending_review: \"pending_review_groups\" does not belong to this workflow version"
+    );
+}

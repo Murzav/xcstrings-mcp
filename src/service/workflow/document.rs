@@ -1,3 +1,4 @@
+use super::packed;
 use crate::{
     error::XcStringsError,
     model::workflow::{SourceSnapshot, WorkflowDocument},
@@ -7,13 +8,22 @@ use std::collections::HashSet;
 
 pub fn parse_document(json: &str) -> Result<WorkflowDocument, XcStringsError> {
     let unique = crate::service::parser::parse_unique_json(json)?;
-    let document: WorkflowDocument = serde_json::from_value(unique)?;
+    let document = if unique.get("version").and_then(Value::as_u64) == Some(packed::VERSION) {
+        packed::unpack(unique)?
+    } else {
+        serde_json::from_value(unique)?
+    };
     validate(&document)?;
     Ok(document)
 }
 pub fn format_document(document: &WorkflowDocument) -> Result<String, XcStringsError> {
     validate(document)?;
-    Ok(format!("{}\n", serde_json::to_string_pretty(document)?))
+    let json = if document.pending_review.is_empty() {
+        serde_json::to_string_pretty(document)?
+    } else {
+        packed::pack(document)?
+    };
+    Ok(format!("{json}\n"))
 }
 pub(super) fn validate(document: &WorkflowDocument) -> Result<(), XcStringsError> {
     if document.version != 1 {
@@ -21,6 +31,16 @@ pub(super) fn validate(document: &WorkflowDocument) -> Result<(), XcStringsError
             "unsupported_workflow_version",
             document.version,
         ));
+    }
+    // Either schema names its pending reviews differently; a file holding both
+    // names is ambiguous, and one of them would otherwise pass as unknown data.
+    for name in ["pending_review", "pending_review_groups"] {
+        if document.extra.contains_key(name) {
+            return Err(super::invalid(
+                "invalid_pending_review",
+                format!("{name:?} does not belong to this workflow version"),
+            ));
+        }
     }
     if let Some(baseline) = &document.source_baseline {
         for (key, snapshot) in &baseline.sources {

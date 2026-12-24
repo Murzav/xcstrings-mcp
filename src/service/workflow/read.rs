@@ -138,14 +138,16 @@ pub(super) fn destinations(file: &XcStringsFile) -> Vec<TranslationDestination> 
             }
         }
     }
-    result.sort_by_cached_key(|destination| {
-        (
-            destination.key.clone(),
-            destination.locale.clone(),
-            serde_json::json!(destination.path).to_string(),
-        )
-    });
+    result.sort_by_cached_key(order);
     result
+}
+/// Stable order of queue pages and sidecar records.
+pub(super) fn order(destination: &TranslationDestination) -> (String, String, String) {
+    (
+        destination.key.clone(),
+        destination.locale.clone(),
+        serde_json::json!(destination.path).to_string(),
+    )
 }
 pub(super) fn unit<'a>(
     file: &'a XcStringsFile,

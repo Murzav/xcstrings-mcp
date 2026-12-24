@@ -11,6 +11,8 @@ use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct WorkflowDocument {
+    /// Always 1 in memory. Files with pending reviews are stored as version 2,
+    /// which `parse_document` expands and `format_document` packs.
     pub version: u32,
     #[serde(default)]
     pub source_baseline: Option<SourceBaseline>,

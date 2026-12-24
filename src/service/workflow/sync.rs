@@ -229,13 +229,7 @@ pub fn plan_checkpoint(
         );
     }
     let mut pending: Vec<_> = pending.into_values().collect();
-    pending.sort_by_cached_key(|record| {
-        (
-            record.destination.key.clone(),
-            record.destination.locale.clone(),
-            serde_json::json!(record.destination.path).to_string(),
-        )
-    });
+    pending.sort_by_cached_key(|record| read::order(&record.destination));
     result.pending_review = pending;
     let extra = result
         .source_baseline
