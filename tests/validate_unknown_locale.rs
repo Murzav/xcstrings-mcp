@@ -4,6 +4,7 @@ use std::path::Path;
 use std::process::Output;
 
 use assert_cmd::Command;
+use serde_json::{Value, json};
 use tempfile::TempDir;
 use xcstrings_mcp::XcStringsError;
 use xcstrings_mcp::guidance_operation::GuidanceSnapshot;
@@ -73,4 +74,44 @@ fn shared_operation_reports_the_unknown_locale() {
         .unwrap();
 
     assert!(matches!(error, XcStringsError::LocaleNotFound(locale) if locale == "zz"));
+}
+
+#[test]
+fn mcp_tool_refuses_the_unknown_locale() {
+    let dir = TempDir::new().unwrap();
+    let catalog = dir.path().join("Localizable.xcstrings");
+    std::fs::write(&catalog, CATALOG).unwrap();
+    let call = |id: u8, locale: &str| {
+        json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {
+            "name": "validate_translations",
+            "arguments": {"file_path": catalog, "locale": locale}
+        }})
+    };
+    let messages = [
+        json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {
+            "protocolVersion": "2025-06-18", "capabilities": {},
+            "clientInfo": {"name": "locale-test", "version": "1"}
+        }}),
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+        call(1, "zz"),
+        call(2, "de"),
+    ];
+    let input: String = messages.iter().map(|line| format!("{line}\n")).collect();
+
+    let output = Command::new(assert_cmd::cargo::cargo_bin!("xcstrings-mcp"))
+        .arg("--glossary-path")
+        .arg(dir.path().join("glossary.json"))
+        .write_stdin(input)
+        .output()
+        .unwrap();
+
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let responses: Vec<Value> = stdout
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let result = |id: u8| &responses.iter().find(|line| line["id"] == id).unwrap()["result"];
+    assert_eq!(result(1)["isError"], true);
+    assert_eq!(result(1)["content"][0]["text"], "locale not found: zz");
+    assert_ne!(result(2)["isError"], true);
 }
