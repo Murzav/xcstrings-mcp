@@ -7,6 +7,7 @@ use crate::{
     },
 };
 use serde_json::json;
+use std::collections::HashMap;
 
 pub fn review_queue(
     catalog_identity: &str,
@@ -46,6 +47,11 @@ pub fn review_queue(
         }
         _ => {}
     }
+    let pending_reviews: HashMap<_, _> = document
+        .pending_review
+        .iter()
+        .map(|record| (&record.destination, record))
+        .collect();
     let mut items = Vec::new();
     for destination in read::destinations(file) {
         if query
@@ -65,11 +71,10 @@ pub fn review_queue(
             TranslationState::New | TranslationState::NeedsReview
         );
         let content = versions::content_version(file, &destination)?;
-        let pending = document.pending_review.iter().find(|record| {
-            record.destination == destination
-                && !ready
-                && Some(&record.target_content_version) == content.as_ref()
-        });
+        let pending = pending_reviews
+            .get(&destination)
+            .copied()
+            .filter(|record| !ready && Some(&record.target_content_version) == content.as_ref());
         let mut reasons = Vec::new();
         if draft {
             reasons.push(ReviewReason::Draft);

@@ -6,7 +6,7 @@ use crate::{
         xcstrings::{TranslationState, XcStringsFile},
     },
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 #[derive(Debug)]
 pub struct SourceSyncPlan {
@@ -182,10 +182,11 @@ pub fn plan_checkpoint(
     }
     // Clone the document because checkpoint output must preserve unrelated authored namespaces.
     let mut result = document.clone();
-    let mut pending = Vec::new();
+    // Indexed, because a source change can replace every record of a large catalog.
+    let mut pending = HashMap::new();
     for record in &document.pending_review {
         if applicable(file, record)? {
-            pending.push(record.clone());
+            pending.insert(record.destination.clone(), record.clone());
         }
     }
     for destination in destinations {
@@ -198,10 +199,7 @@ pub fn plan_checkpoint(
         let Some(target_content_version) = versions::content_version(file, &destination)? else {
             continue;
         };
-        let existing = pending
-            .iter()
-            .position(|record| record.destination == destination);
-        let previous = existing.map(|index| pending.remove(index));
+        let previous = pending.remove(&destination);
         let old_source = match &previous {
             Some(record) => record.old_source.clone(),
             None => document
@@ -219,14 +217,18 @@ pub fn plan_checkpoint(
                 )
             })?
             .clone();
-        pending.push(PendingReview {
-            destination,
-            old_source,
-            new_source,
-            target_content_version,
-            extra: previous.map(|record| record.extra).unwrap_or_default(),
-        });
+        pending.insert(
+            destination.clone(),
+            PendingReview {
+                destination,
+                old_source,
+                new_source,
+                target_content_version,
+                extra: previous.map(|record| record.extra).unwrap_or_default(),
+            },
+        );
     }
+    let mut pending: Vec<_> = pending.into_values().collect();
     pending.sort_by_cached_key(|record| {
         (
             record.destination.key.clone(),
