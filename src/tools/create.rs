@@ -14,6 +14,7 @@ use crate::workflow_operation::edit::{Change, replace_catalog};
 // ── create_xcstrings ──
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct CreateXcStringsParams {
     /// Full path for the new .xcstrings file
     pub file_path: String,
@@ -69,6 +70,7 @@ pub(crate) async fn handle_create_xcstrings(
 // ── add_keys ──
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct AddKeysParams {
     /// Path to .xcstrings file (optional if already parsed)
     #[serde(default)]
@@ -78,6 +80,7 @@ pub(crate) struct AddKeysParams {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct AddKeyEntry {
     /// Localization key name
     pub key: String,
@@ -138,6 +141,7 @@ pub(crate) async fn handle_add_keys(
 // ── update_comments ──
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct UpdateCommentsParams {
     /// Path to .xcstrings file (optional if already parsed)
     #[serde(default)]
@@ -147,6 +151,7 @@ pub(crate) struct UpdateCommentsParams {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct CommentEntry {
     /// Localization key name
     pub key: String,

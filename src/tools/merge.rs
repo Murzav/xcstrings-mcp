@@ -12,6 +12,7 @@ use crate::tools::parse::CachedFile;
 use crate::tools::{FileCache, mcp_log};
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct MergeXcStringsParams {
     /// Common ancestor catalog. Always read fresh; the active cache is ignored.
     pub base_path: String,

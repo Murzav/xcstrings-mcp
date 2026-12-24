@@ -38,6 +38,7 @@ pub struct TranslationUnit {
 
 /// A completed translation to submit via submit_translations.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Default)]
+#[serde(deny_unknown_fields)]
 pub struct CompletedTranslation {
     /// Localization key exactly as returned by get_untranslated or get_plurals
     pub key: String,

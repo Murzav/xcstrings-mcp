@@ -18,7 +18,7 @@ pub struct SyncRequest {
     pub expected: Option<InputRevisions>,
 }
 
-fn default_dry_run() -> bool {
+pub(crate) fn default_dry_run() -> bool {
     true
 }
 

@@ -15,6 +15,7 @@ use crate::model::{workflow::WorkflowDocument, xcstrings::XcStringsFile};
 use crate::service::{formatter, parser, workflow};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct InputRevisions {
     pub catalog: String,
     pub workflow: String,

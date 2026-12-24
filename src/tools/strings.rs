@@ -19,6 +19,7 @@ use crate::tools::{FileCache, mcp_log};
 use crate::workflow_operation::edit::{read_optional_catalog, replace_catalog};
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct ImportStringsParams {
     /// Paths to .strings/.stringsdict files (one per locale).
     /// Mutually exclusive with `directory`.

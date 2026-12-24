@@ -10,6 +10,7 @@ use crate::tools::{FileCache, mcp_log};
 use crate::workflow_operation::edit::Change;
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct ListLocalesParams {
     /// Path to .xcstrings file (optional if already parsed)
     #[serde(default)]
@@ -33,6 +34,7 @@ pub(crate) async fn handle_list_locales(
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct AddLocaleParams {
     /// Path to .xcstrings file (optional if already parsed)
     #[serde(default)]
@@ -78,6 +80,7 @@ pub(crate) async fn handle_add_locale(
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct RemoveLocaleParams {
     /// Path to .xcstrings file (optional if already parsed)
     #[serde(default)]

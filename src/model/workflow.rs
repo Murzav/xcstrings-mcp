@@ -141,6 +141,7 @@ pub struct ReviewPage {
     pub diagnostics: Vec<WorkflowDiagnostic>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ApprovalRequest {
     pub key: String,
     pub locale: String,

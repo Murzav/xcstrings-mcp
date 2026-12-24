@@ -12,6 +12,7 @@ pub enum ConflictChoice {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ConflictResolution {
     pub conflict_id: String,
     pub choice: ConflictChoice,
@@ -55,6 +56,7 @@ pub struct MergeFingerprints {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ExpectedFingerprints {
     pub base: String,
     pub current: String,

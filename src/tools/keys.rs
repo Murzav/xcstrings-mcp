@@ -10,6 +10,7 @@ use crate::tools::{FileCache, mcp_log, resolve_file};
 use crate::workflow_operation::{edit::Change, rename::rename_key};
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct DeleteKeysParams {
     /// Path to .xcstrings file (optional if already parsed)
     #[serde(default)]
@@ -57,6 +58,7 @@ pub(crate) async fn handle_delete_keys(
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct RenameKeyParams {
     /// Path to .xcstrings file (optional if already parsed)
     #[serde(default)]
@@ -100,6 +102,7 @@ pub(crate) async fn handle_rename_key(
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct DeleteTranslationsParams {
     /// Path to .xcstrings file (optional if already parsed)
     #[serde(default)]

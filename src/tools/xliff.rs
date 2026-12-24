@@ -21,6 +21,7 @@ fn default_true() -> bool {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct ExportXliffParams {
     /// Path to .xcstrings file (optional if already parsed)
     #[serde(default)]
@@ -97,6 +98,7 @@ pub(crate) async fn handle_export_xliff(
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct ImportXliffParams {
     /// Path to .xcstrings file (optional if already parsed)
     #[serde(default)]

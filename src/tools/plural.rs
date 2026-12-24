@@ -22,6 +22,7 @@ fn default_context_count() -> usize {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct GetPluralsParams {
     /// Path to .xcstrings file (optional if already parsed)
     #[serde(default)]
@@ -82,6 +83,7 @@ pub(crate) async fn handle_get_plurals(
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct GetContextParams {
     /// Path to .xcstrings file (optional if already parsed)
     #[serde(default)]
