@@ -55,8 +55,8 @@ pub struct ExportWriteReport {
     pub source_versions_written: bool,
     pub phase_error: Option<String>,
 }
-/// Persist the captured version map first, then XML. Report a committed first
-/// output accurately if the second conditional write fails.
+/// Persist the captured version map first, then XML. If XML cannot be written,
+/// put a previous map back; otherwise report the committed map accurately.
 pub fn save_export_bundle(
     store: &dyn FileStore,
     snapshot: &CatalogSnapshot,
@@ -82,6 +82,8 @@ pub fn save_export_bundle(
         "{}\n",
         serde_json::to_string_pretty(&prepared.source_versions)?
     );
+    // A fresh map beside an old XLIFF would certify outdated translations.
+    store.check_writable_size(&xml_path, &prepared.xml)?;
     store.write_if_matches(&versions_path, versions_expected.as_deref(), &map)?;
     let mut report = ExportWriteReport {
         output_path: output.display().to_string(),
@@ -93,9 +95,20 @@ pub fn save_export_bundle(
     match store.write_if_matches(&xml_path, xml_expected.as_deref(), &prepared.xml) {
         Ok(()) => report.xml_written = true,
         Err(error) => {
-            report.phase_error = Some(format!(
-                "source-version map committed, but XML output was not written: {error}"
-            ))
+            let restored = versions_expected
+                .as_deref()
+                .and_then(|previous| std::str::from_utf8(previous).ok())
+                .is_some_and(|previous| {
+                    store
+                        .write_if_matches(&versions_path, Some(map.as_bytes()), previous)
+                        .is_ok()
+                });
+            report.source_versions_written = !restored;
+            report.phase_error = Some(if restored {
+                format!("nothing was changed, XML output was not written: {error}")
+            } else {
+                format!("source-version map committed, but XML output was not written: {error}")
+            });
         }
     }
     Ok(report)
