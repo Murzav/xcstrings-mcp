@@ -61,15 +61,21 @@ pub fn synchronize(
         phase_error: None,
         report: plan.report.clone(),
     };
-    if request.dry_run || !plan.report.checkpoint_needed {
+    if !plan.report.checkpoint_needed {
         return Ok(result);
     }
     // Validate the proposed checkpoint before any mutation. The same checks are
     // applied after phase one using the actual candidate bytes guarded below.
     let candidate = plan.invalidation.as_ref().unwrap_or(&snapshot.catalog);
-    let document = workflow::plan_checkpoint(candidate, &snapshot.workflow, &plan)?;
+    let document = match workflow::plan_checkpoint(candidate, &snapshot.workflow, &plan) {
+        Ok(document) => document,
+        // The report of a preview already carries the diagnostics that block it.
+        Err(_) if request.dry_run => return Ok(result),
+        Err(error) => return Err(error),
+    };
     // A file over the read limit would lock the user out of the catalog, so both
-    // sizes are checked while neither file has been touched.
+    // sizes are checked while neither file has been touched. A preview runs the
+    // same check, so that it never promises an apply that must fail.
     let catalog_content = plan
         .invalidation
         .as_ref()
@@ -80,6 +86,9 @@ pub fn synchronize(
     }
     let workflow_content = workflow::format_document(&document)?;
     store.check_writable_size(&snapshot.workflow_path, &workflow_content)?;
+    if request.dry_run {
+        return Ok(result);
+    }
     let written_bytes = match catalog_content {
         Some(content) => {
             let bytes = snapshot.commit_catalog(store, content)?;

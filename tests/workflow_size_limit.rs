@@ -34,6 +34,15 @@ fn apply(store: &dyn FileStore, path: &Path) -> Result<SyncResult, XcStringsErro
     synchronize(store, path, &request)
 }
 
+fn preview(store: &dyn FileStore, path: &Path) -> Result<SyncResult, XcStringsError> {
+    let request = SyncRequest {
+        mode: SyncMode::Review,
+        dry_run: true,
+        expected: None,
+    };
+    synchronize(store, path, &request)
+}
+
 /// Sizes that a sync of [`CATALOG`] writes: catalog, then sidecar.
 fn written_sizes() -> (u64, u64) {
     let (_dir, catalog, sidecar) = project();
@@ -128,4 +137,54 @@ fn single_file_writers_refuse_unreadable_results() {
     );
     assert_eq!(fs::read_to_string(&catalog).unwrap(), CATALOG);
     assert!(!sidecar.exists());
+}
+
+#[test]
+fn preview_refuses_exactly_what_apply_would_refuse() {
+    let (catalog_size, sidecar_size) = written_sizes();
+    for limit in [catalog_size - 1, sidecar_size - 1] {
+        let (_dir, catalog, sidecar) = project();
+        let store = FsFileStore::with_max_file_size(limit);
+
+        let previewed = preview(&store, &catalog).unwrap_err();
+        let applied = apply(&store, &catalog).unwrap_err();
+
+        assert!(
+            matches!(&previewed, XcStringsError::WriteTooLarge { max_bytes, .. } if *max_bytes == limit),
+            "{previewed}"
+        );
+        assert_eq!(previewed.to_string(), applied.to_string());
+        assert_eq!(fs::read_to_string(&catalog).unwrap(), CATALOG);
+        assert!(!sidecar.exists());
+    }
+}
+
+#[test]
+fn preview_at_exactly_the_limit_passes_without_writing() {
+    let (_, sidecar_size) = written_sizes();
+    let (_dir, catalog, sidecar) = project();
+    let store = FsFileStore::with_max_file_size(sidecar_size);
+
+    let result = preview(&store, &catalog).unwrap();
+
+    assert!(result.dry_run && result.report.checkpoint_needed);
+    assert!(!result.catalog_written && !result.checkpoint_written);
+    assert_eq!(fs::read_to_string(&catalog).unwrap(), CATALOG);
+    assert!(!sidecar.exists());
+}
+
+#[test]
+fn preview_of_an_unsupported_catalog_still_reports_its_diagnostics() {
+    let (_dir, catalog, _) = project();
+    let set = r#"{"sourceLanguage":"en","version":"1.0","strings":{"set":{"localizations":{
+        "en":{"stringSet":{"state":"translated","values":["A"]}}}}}}"#;
+    fs::write(&catalog, set).unwrap();
+
+    let result = preview(&FsFileStore::new(), &catalog).unwrap();
+
+    assert_eq!(result.report.diagnostics.len(), 1);
+    assert_eq!(
+        result.report.diagnostics[0].message,
+        "localization has no known translation leaves"
+    );
 }
