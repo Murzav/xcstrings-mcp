@@ -422,3 +422,43 @@ fn every_locale_of_a_plural_gets_the_same_structure() {
         [substituted("%#@songs@"), substituted("%#@songs@!")]
     );
 }
+
+#[test]
+fn plurals_that_expand_far_beyond_their_file_are_refused_without_writing() {
+    // 300 KB of input, 256 copies of each form: 38 MB per entry, 77 MB together.
+    let form = "x".repeat(150_000);
+    let references = "%#@n@ ".repeat(256);
+    let entry = |key: &str| {
+        format!(
+            "<key>{key}</key><dict>\
+             <key>NSStringLocalizedFormatKey</key><string>{references}</string>\
+             <key>n</key><dict>\
+             <key>NSStringFormatSpecTypeKey</key><string>NSStringPluralRuleType</string>\
+             <key>NSStringFormatValueTypeKey</key><string>d</string>\
+             <key>other</key><string>{form}</string></dict></dict>"
+        )
+    };
+    let plist = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict>{}{}</dict></plist>",
+        entry("first"),
+        entry("second")
+    );
+    let project = Project::new(&[("en.lproj/Localizable.stringsdict", plist.as_str())]);
+    let output = project.path("Out.xcstrings");
+
+    let run = assert_cmd::cargo::cargo_bin_cmd!("xcstrings-mcp")
+        .args(["migrate", "--source-language", "en", "--directory"])
+        .arg(project.path(""))
+        .arg("--output")
+        .arg(&output)
+        .output()
+        .unwrap();
+
+    let stderr = String::from_utf8(run.stderr).unwrap();
+    assert_eq!(run.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.contains("expand to more than 64 MB at entry 'second'"),
+        "{stderr}"
+    );
+    assert!(!output.exists());
+}
