@@ -55,9 +55,13 @@ pub struct ExportWriteReport {
     pub source_versions_written: bool,
     pub phase_error: Option<String>,
 }
-/// Write the XLIFF first, then its version map. Import refuses a new XLIFF beside
-/// an older or missing map, while an old XLIFF beside a fresh map would pass
-/// outdated translations as current. So an interruption at any point is safe.
+/// A map without versions. Import refuses every key that it does not list.
+const NO_VERSIONS: &str = "{}\n";
+
+/// Write the XLIFF and its version map so that an interruption at any point leaves
+/// a pair that import refuses. A map must never sit beside an XLIFF it was not
+/// made for: it would certify outdated translations, if not now then after the
+/// catalog returns to an earlier state. So a previous map is emptied first.
 pub fn save_export_bundle(
     store: &dyn FileStore,
     snapshot: &CatalogSnapshot,
@@ -85,7 +89,22 @@ pub fn save_export_bundle(
     );
     store.check_writable_size(&xml_path, &prepared.xml)?;
     store.check_writable_size(&versions_path, &map)?;
-    store.write_if_matches(&xml_path, xml_expected.as_deref(), &prepared.xml)?;
+    if versions_expected.is_some() {
+        store.write_if_matches(&versions_path, versions_expected.as_deref(), NO_VERSIONS)?;
+    }
+    let emptied = versions_expected.as_ref().map(|_| NO_VERSIONS.as_bytes());
+    if let Err(error) = store.write_if_matches(&xml_path, xml_expected.as_deref(), &prepared.xml) {
+        // Beside an unchanged XLIFF the previous map is valid again. Otherwise the
+        // empty map stays and makes import refuse the pair.
+        let unchanged = existing_bytes(store, &xml_path).is_ok_and(|now| now == xml_expected);
+        let previous = versions_expected.as_deref().filter(|_| unchanged);
+        if let Some(previous) = previous.and_then(|bytes| std::str::from_utf8(bytes).ok())
+            && let Err(cause) = store.write_if_matches(&versions_path, emptied, previous)
+        {
+            tracing::warn!("version map stays empty, export again: {cause}");
+        }
+        return Err(error);
+    }
     let mut report = ExportWriteReport {
         output_path: output.display().to_string(),
         source_versions_path: requested.display().to_string(),
@@ -93,7 +112,7 @@ pub fn save_export_bundle(
         source_versions_written: false,
         phase_error: None,
     };
-    match store.write_if_matches(&versions_path, versions_expected.as_deref(), &map) {
+    match store.write_if_matches(&versions_path, emptied, &map) {
         Ok(()) => report.source_versions_written = true,
         Err(error) => {
             report.phase_error = Some(format!(
