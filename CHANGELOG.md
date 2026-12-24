@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [4.0.0] - 2026-12-24
+
 ### Added
 - `migrate --table NAME` (CLI) and `table` (`import_strings`) migrate one table of a directory, e.g. `InfoPlist`. ([#36](https://github.com/Murzav/xcstrings-mcp/issues/36))
 - Every MCP tool now carries a title and `readOnlyHint` / `destructiveHint` / `openWorldHint` annotations, so clients can run reads freely and ask before tools that overwrite or remove catalog content.
@@ -26,6 +28,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Security
 - Dependency updates (rmcp 3.17, tokio 1.55, serde_json 1.0.157) clear RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659 reported by `cargo deny`.
+
+### Migrating from 3.x
+- `migrate --directory` / `import_strings(directory)` on a project with several tables: run once per table with `--table` / `table` and its own output file. To keep combining tables, list the files with `--files` / `file_paths`.
+- Read the size of the catalog from `info --json` or `get_coverage`, not from `total_keys` of a migration report.
+- Pass the output catalog's own `sourceLanguage` as `--source-language`, or migrate into a new file.
 
 ## [3.1.0] - 2026-12-04
 
