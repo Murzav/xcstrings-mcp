@@ -442,7 +442,7 @@ impl XcStringsMcpServer {
     /// Rename a localization key, preserving all translations.
     #[tool(
         name = "rename_key",
-        description = "Rename a localization key, preserving all existing translations across all locales."
+        description = "Rename a localization key, preserving all existing translations across all locales, their source tracking and the authored context. A key without its own source text is that text: renaming it returns source_text_changed=true, changes the text users see in the source language, and leaves tracked translations needing review."
     )]
     async fn rename_key(
         &self,

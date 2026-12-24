@@ -2,6 +2,7 @@
 //! Source snapshots are portable; operation tokens use canonical catalog identity.
 pub mod edit;
 pub mod read;
+pub mod rename;
 pub mod sync;
 use std::path::{Path, PathBuf};
 

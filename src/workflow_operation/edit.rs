@@ -50,7 +50,7 @@ pub fn edit_catalog<T>(
 }
 
 /// Repeat `attempt` while it loses a race; the last conflict reaches the caller.
-fn retry_on_conflict<T>(
+pub(super) fn retry_on_conflict<T>(
     mut attempt: impl FnMut() -> Result<T, XcStringsError>,
 ) -> Result<T, XcStringsError> {
     for _ in 1..MAX_ATTEMPTS {

@@ -209,8 +209,12 @@ async fn delete_translations_keeps_the_rival_change() {
 async fn rename_key_keeps_the_rival_change() {
     let store = RacedStore::new(Some(&catalog(&[])));
 
-    edit!(handle_rename_key, store, {"old_key": "open", "new_key": "action.open"}).unwrap();
+    let result = edit!(handle_rename_key, store, {"old_key": "open", "new_key": "action.open"});
 
+    assert_eq!(
+        result.unwrap(),
+        json!({"old_key": "open", "new_key": "action.open", "source_text_changed": false})
+    );
     assert_eq!(store.keys(), ["rival", "action.open"]);
 }
 
