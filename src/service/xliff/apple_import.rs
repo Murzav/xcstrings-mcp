@@ -5,11 +5,11 @@ use super::{
 use crate::{
     error::XcStringsError,
     model::{
-        specifier::{compare_format_fragment, compare_formats},
         translation::ValidationIssue,
-        xcstrings::{Substitution, TranslationState, XcStringsFile, paths::LeafStep},
+        xcstrings::{TranslationState, XcStringsFile, paths::LeafStep},
         xliff::*,
     },
+    service::submission::formats::{LeafCheck, other_form},
 };
 use std::collections::HashSet;
 
@@ -333,45 +333,68 @@ fn validate_format(
         .localizations
         .as_ref()
         .and_then(|l| l.get(&file.source_language));
-    let mut source_text =
-        apple_export::source_text(source, &work.destination.key, &work.destination.path)
-            .map_err(|e| e.to_string())?;
-    if let Some(index) = work
-        .destination
-        .path
+    let path = &work.destination.path;
+    let substitution = path
         .iter()
-        .position(|step| matches!(step, LeafStep::Substitution(_)))
-    {
-        let LeafStep::Substitution(name) = &work.destination.path[index] else {
-            return Err("invalid substitution path".into());
-        };
-        let sub = &metadata[&(
-            work.destination.key.clone(),
-            work.destination.path[..index].to_vec(),
-            name.clone(),
-        )];
-        let (number, spec) = apple_substitutions::validate_metadata(sub)?;
-        if source.is_none_or(|s| apple_export::source_leaf(s, &work.destination.path).is_none()) {
-            source_text = format!("%{number}${spec}");
+        .position(|step| matches!(step, LeafStep::Substitution(_)));
+    let existing = entry
+        .localizations
+        .as_ref()
+        .and_then(|l| l.get(&work.destination.locale));
+    let reference_text = |path: &[LeafStep]| {
+        let leaf =
+            |root| apple_export::source_leaf(root, path).map(|(_, unit)| unit.value.as_str());
+        match substitution {
+            // Only the target has this substitution, so its current text is
+            // the one to keep the arguments of.
+            Some(_) => source
+                .and_then(leaf)
+                .or_else(|| existing.and_then(leaf))
+                .unwrap_or("%arg"),
+            None => source
+                .and_then(leaf)
+                .unwrap_or(work.destination.key.as_str()),
         }
-    }
-    // Each side has its own argument definitions; target metadata must not shadow source ABI.
-    let source_text = expanded_references(&source_text, |name| {
-        source.and_then(|root| root.substitutions.as_ref()?.get(name))
-    })?;
-    let target = expanded_references(target, |name| {
-        metadata.get(&(work.destination.key.clone(), Vec::new(), name.to_owned()))
-    })?;
-    let comparison = if work
-        .destination
-        .path
-        .iter()
-        .any(|p| matches!(p, LeafStep::Substitution(_)))
-    {
-        compare_format_fragment(&source_text, &target)
-    } else {
-        compare_formats(&source_text, &target)
     };
+    let parent = &path[..substitution.unwrap_or(0)];
+    let target_metadata = |name: &str| {
+        let key = |parent: &[LeafStep]| {
+            (
+                work.destination.key.clone(),
+                parent.to_vec(),
+                name.to_owned(),
+            )
+        };
+        metadata
+            .get(&key(parent))
+            .or_else(|| existing?.substitutions.as_ref()?.get(name))
+            .or_else(|| source?.substitutions.as_ref()?.get(name))
+    };
+    if let Some(LeafStep::Substitution(name)) = substitution.map(|index| &path[index])
+        && let Some(original) = source.and_then(|root| root.substitutions.as_ref()?.get(name))
+        && let Some(translated) = target_metadata(name)
+        && original.format_specifier != translated.format_specifier
+    {
+        return Err(format!(
+            "substitution '{name}' formats its argument differently in the source and the target"
+        ));
+    }
+    let target = apple_substitutions::import_text(work, metadata)?;
+    let comparison = LeafCheck {
+        path,
+        source: reference_text(path),
+        source_other: other_form(path).map(|path| reference_text(&path)),
+        target: &target,
+        // Each side has its own argument definitions; target metadata must not
+        // shadow the source's.
+        source_metadata: |name: &str| {
+            source
+                .and_then(|root| root.substitutions.as_ref()?.get(name))
+                .or_else(|| target_metadata(name))
+        },
+        target_metadata,
+    }
+    .compare();
     for warning in comparison.warnings {
         warnings.push(ValidationIssue {
             key: work.destination.key.clone(),
@@ -390,23 +413,6 @@ fn validate_format(
             .join("; "))
     }
 }
-fn expanded_references<'a>(
-    value: &str,
-    mut metadata: impl FnMut(&str) -> Option<&'a Substitution>,
-) -> Result<String, String> {
-    let mut result = value.to_string();
-    for reference in apple_substitutions::references(value)?.iter().rev() {
-        let sub = metadata(&reference.name)
-            .ok_or_else(|| format!("undefined substitution '{}'", reference.name))?;
-        let (number, spec) = apple_substitutions::validate_metadata(sub)?;
-        if reference.position.is_some_and(|n| n != number) {
-            return Err("substitution position disagrees with catalog metadata".into());
-        }
-        result.replace_range(reference.start..reference.end, &format!("%{number}${spec}"));
-    }
-    Ok(result)
-}
-
 fn validate_source(
     file: &XcStringsFile,
     destination: &XliffDestination,

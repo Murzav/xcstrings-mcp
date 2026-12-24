@@ -1,5 +1,5 @@
 use super::{DynamicComponent, analyze_format, append_analysis_problems, logical_arguments};
-use crate::model::specifier::FormatComparisonIssue;
+use crate::model::specifier::{FormatComparisonIssue, FormatScope};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FormatArgumentRole {
@@ -24,7 +24,7 @@ pub fn observed_format_arguments(
     let analysis = analyze_format(text);
     let mut errors = Vec::new();
     append_analysis_problems("source", &analysis, &mut errors);
-    let logical = logical_arguments("source", &analysis, &mut errors, true);
+    let logical = logical_arguments("source", &analysis, &mut errors, FormatScope::Variation);
     let Some(logical) = logical.filter(|_| errors.is_empty()) else {
         return Err(errors);
     };

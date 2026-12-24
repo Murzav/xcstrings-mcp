@@ -1029,7 +1029,7 @@ async fn submit_blocks_non_exact_substitution_placeholder_tokens() {
     .await
     .unwrap();
 
-    for target in ["%argument", "%arg_suffix", "%%arg", "%argéclair", "%argβ"] {
+    for target in ["%%arg", "%arg\u{301}", "%arg\u{200D}", "% arg", "%Arg"] {
         let result = handle_submit_translations(
             &store,
             &cache,
@@ -1195,8 +1195,8 @@ async fn submit_preserves_format_arguments_next_to_supported_unspaced_scripts() 
 async fn submit_matches_all_240_modifier_oracle_cases() {
     let mut strings = IndexMap::new();
     let mut translations = Vec::with_capacity(240);
-    let mut valid_keys = Vec::with_capacity(72);
-    let mut invalid_cases = Vec::with_capacity(168);
+    let mut valid_keys = Vec::with_capacity(88);
+    let mut invalid_cases = Vec::with_capacity(152);
 
     for (index, token) in modifier_oracle::VALID_CASES.iter().enumerate() {
         let key = format!("valid_{index:03}");
@@ -1260,9 +1260,9 @@ async fn submit_matches_all_240_modifier_oracle_cases() {
     .await
     .unwrap();
 
-    assert_eq!(result["accepted"], 72);
+    assert_eq!(result["accepted"], 88);
     assert_eq!(result["accepted_keys"], serde_json::json!(valid_keys));
-    assert_eq!(result["rejected"].as_array().unwrap().len(), 336);
+    assert_eq!(result["rejected"].as_array().unwrap().len(), 304);
     for (key, token) in invalid_cases {
         let matching: Vec<_> = result["rejected"]
             .as_array()

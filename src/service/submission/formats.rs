@@ -1,63 +1,69 @@
-use crate::model::specifier::{FormatComparison, FormatComparisonIssue};
+use crate::model::specifier::{
+    FormatComparison, FormatComparisonIssue, FormatScope, LeafText, compare_formats,
+    compare_leaf_texts, substitution_placeholder_ranges,
+};
 use crate::model::xcstrings::{
     Localization, Substitution, paths::LeafStep, references::substitution_references,
 };
 
-pub(crate) fn check_references(
-    comparison: &mut FormatComparison,
-    source: Option<&Localization>,
-    target: Option<&Localization>,
-    path: &[LeafStep],
-    source_text: &str,
-    value: &str,
-) {
-    if path
-        .iter()
-        .any(|step| matches!(step, LeafStep::Substitution(_)))
-    {
-        return;
-    }
-    if let Err(message) = validate_references(source, target, source_text)
-        .and_then(|()| validate_references(target, source, value))
-    {
-        comparison.errors.push(FormatComparisonIssue {
-            code: "substitution_reference_mismatch",
-            message,
-        });
-    }
+/// The texts and substitution metadata one leaf is checked against.
+pub(crate) struct LeafCheck<'a, S, T> {
+    pub path: &'a [LeafStep],
+    pub source: &'a str,
+    /// The source's `other` form next to a leaf of another plural category.
+    pub source_other: Option<&'a str>,
+    pub target: &'a str,
+    /// Each side has its own metadata: names and argument numbers may differ.
+    pub source_metadata: S,
+    pub target_metadata: T,
 }
 
-fn metadata<'a>(
-    primary: Option<&'a Localization>,
-    fallback: Option<&'a Localization>,
-    name: &str,
-) -> Result<&'a Substitution, String> {
-    primary
-        .and_then(|root| root.substitutions.as_ref())
-        .and_then(|subs| subs.get(name))
-        .or_else(|| {
-            fallback
-                .and_then(|root| root.substitutions.as_ref())
-                .and_then(|subs| subs.get(name))
-        })
-        .ok_or_else(|| format!("undefined substitution '{name}'"))
-}
-
-fn validate_references(
-    primary: Option<&Localization>,
-    fallback: Option<&Localization>,
-    text: &str,
-) -> Result<(), String> {
-    for reference in substitution_references(text)? {
-        let (position, _) = metadata(primary, fallback, &reference.name)?.validate_metadata()?;
-        if reference.position.is_some_and(|actual| actual != position) {
-            return Err(format!(
-                "substitution '{}' argument position disagrees with metadata",
-                reference.name
-            ));
-        }
+impl<'a, S, T> LeafCheck<'a, S, T>
+where
+    S: Fn(&str) -> Option<&'a Substitution>,
+    T: Fn(&str) -> Option<&'a Substitution>,
+{
+    pub(crate) fn compare(&self) -> FormatComparison {
+        self.compare_expanded()
+            .unwrap_or_else(|message| FormatComparison {
+                errors: vec![FormatComparisonIssue {
+                    code: "substitution_reference_mismatch",
+                    message,
+                }],
+                ..Default::default()
+            })
     }
-    Ok(())
+
+    fn compare_expanded(&self) -> Result<FormatComparison, String> {
+        // `%arg` is the same argument on both sides even if a translation numbers
+        // its substitutions differently; the parent string is what compares those.
+        let own = self
+            .path
+            .iter()
+            .find_map(|step| match step {
+                LeafStep::Substitution(name) => Some(number(name, &self.target_metadata)),
+                _ => None,
+            })
+            .transpose()?;
+        let source = expand(self.source, own, &self.source_metadata)?;
+        let target = expand(self.target, own, &self.target_metadata)?;
+        let other = self
+            .source_other
+            .map(|text| expand(text, own, &self.source_metadata))
+            .transpose()?;
+        let scope = if let Some((position, _)) = own {
+            FormatScope::Substitution(position)
+        } else if !substitution_references(self.source)?.is_empty()
+            || !substitution_references(self.target)?.is_empty()
+        {
+            FormatScope::Parent
+        } else if self.path.is_empty() {
+            return Ok(compare_formats(self.source, self.target));
+        } else {
+            FormatScope::Variation
+        };
+        Ok(compare_leaf_texts(&source, other.as_ref(), &target, scope))
+    }
 }
 
 pub(super) fn node<'a>(root: &'a Localization, path: &[LeafStep]) -> Option<&'a Localization> {
@@ -72,20 +78,58 @@ pub(super) fn node<'a>(root: &'a Localization, path: &[LeafStep]) -> Option<&'a 
     node(branch, rest)
 }
 
-pub(crate) fn expand_references(
-    primary: Option<&Localization>,
-    fallback: Option<&Localization>,
-    _path: &[LeafStep],
-    text: &str,
-) -> Result<String, String> {
-    let mut expanded = text.to_owned();
-    for reference in substitution_references(text)?.iter().rev() {
-        let (position, specifier) =
-            metadata(primary, fallback, &reference.name)?.validate_metadata()?;
-        expanded.replace_range(
+/// The sibling path of the plural form that carries the number in every
+/// language, unless the leaf already is that form.
+pub(crate) fn other_form(path: &[LeafStep]) -> Option<Vec<LeafStep>> {
+    let (last, parent) = path.split_last()?;
+    matches!(last, LeafStep::Plural(category) if category != "other").then(|| {
+        let mut other = parent.to_vec();
+        other.push(LeafStep::Plural("other".into()));
+        other
+    })
+}
+
+fn number<'a>(
+    name: &str,
+    metadata: &impl Fn(&str) -> Option<&'a Substitution>,
+) -> Result<(u32, &'a str), String> {
+    metadata(name)
+        .ok_or_else(|| format!("undefined substitution '{name}'"))?
+        .validate_metadata()
+}
+
+/// Write the arguments a leaf takes through `%arg` and `%#@name@` explicitly.
+fn expand<'t, 'a>(
+    text: &'t str,
+    own: Option<(u32, &str)>,
+    metadata: &impl Fn(&str) -> Option<&'a Substitution>,
+) -> Result<LeafText<'t>, String> {
+    let mut replacements = Vec::new();
+    for reference in substitution_references(text)? {
+        let (position, specifier) = number(&reference.name, metadata)?;
+        if reference.position.is_some_and(|actual| actual != position) {
+            return Err(format!(
+                "substitution '{}' argument position disagrees with metadata",
+                reference.name
+            ));
+        }
+        replacements.push((
             reference.start..reference.end,
-            &format!("%{position}${specifier}"),
-        );
+            format!("%{position}${specifier}"),
+        ));
     }
-    Ok(expanded)
+    if let Some((position, specifier)) = own {
+        for range in substitution_placeholder_ranges(text) {
+            replacements.push((range, format!("%{position}${specifier}")));
+        }
+    }
+    replacements.sort_by_key(|(range, _)| std::cmp::Reverse(range.start));
+    let mut expanded = text.to_owned();
+    for (range, value) in replacements {
+        expanded.replace_range(range, &value);
+    }
+    Ok(LeafText {
+        raw: text,
+        expanded,
+    })
 }
