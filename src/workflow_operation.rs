@@ -105,6 +105,15 @@ impl CatalogSnapshot {
         candidate: &XcStringsFile,
     ) -> Result<Vec<u8>, XcStringsError> {
         let content = formatter::format_xcstrings(candidate)?;
+        store.check_writable_size(&self.identity, &content)?;
+        self.commit_catalog(store, content)
+    }
+
+    fn commit_catalog(
+        &self,
+        store: &dyn FileStore,
+        content: String,
+    ) -> Result<Vec<u8>, XcStringsError> {
         store.write_if_inputs_match(
             &self.identity,
             Some(&self.catalog_bytes),
@@ -124,6 +133,16 @@ impl CatalogSnapshot {
         current_catalog_bytes: &[u8],
     ) -> Result<(), XcStringsError> {
         let content = workflow::format_document(candidate)?;
+        store.check_writable_size(&self.workflow_path, &content)?;
+        self.commit_workflow(store, &content, current_catalog_bytes)
+    }
+
+    fn commit_workflow(
+        &self,
+        store: &dyn FileStore,
+        content: &str,
+        current_catalog_bytes: &[u8],
+    ) -> Result<(), XcStringsError> {
         store.write_if_inputs_match(
             &self.workflow_path,
             self.workflow_bytes.as_deref(),
@@ -131,7 +150,7 @@ impl CatalogSnapshot {
                 path: &self.identity,
                 expected: Some(current_catalog_bytes),
             }],
-            &content,
+            content,
         )
     }
 }

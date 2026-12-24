@@ -7,6 +7,7 @@ use crate::{
     },
 };
 use serde_json::json;
+use std::{collections::HashMap, sync::Arc};
 
 pub fn review_queue(
     catalog_identity: &str,
@@ -29,7 +30,7 @@ pub fn review_queue(
     // Bind all semantic inputs, even changes that leave the visible rows unchanged.
     let queue_version = versions::hash(
         "review-queue-v1",
-        &json!({"identity":catalog_identity,"catalog":file,"workflow":document,"locale":query.locale,"reasons":filters,"order":"key_locale_typed_path_v1"}),
+        &json!({"identity":catalog_identity,"catalog":file,"workflow":super::packed::value(document)?,"locale":query.locale,"reasons":filters,"order":"key_locale_typed_path_v1"}),
     );
     match query.expected_queue_version.as_ref() {
         None if query.offset > 0 => {
@@ -46,6 +47,15 @@ pub fn review_queue(
         }
         _ => {}
     }
+    let pending_reviews: HashMap<_, _> = document
+        .pending_review
+        .iter()
+        .map(|record| (&record.destination, record))
+        .collect();
+    // Many records can share one old source, so each pair is compared only once.
+    let mut differs = HashMap::new();
+    let page = query.offset..query.offset.saturating_add(query.batch_size);
+    let mut total = 0_usize;
     let mut items = Vec::new();
     for destination in read::destinations(file) {
         if query
@@ -65,21 +75,22 @@ pub fn review_queue(
             TranslationState::New | TranslationState::NeedsReview
         );
         let content = versions::content_version(file, &destination)?;
-        let pending = document.pending_review.iter().find(|record| {
-            record.destination == destination
-                && !ready
-                && Some(&record.target_content_version) == content.as_ref()
-        });
+        let pending = pending_reviews
+            .get(&destination)
+            .copied()
+            .filter(|record| !ready && Some(&record.target_content_version) == content.as_ref());
         let mut reasons = Vec::new();
         if draft {
             reasons.push(ReviewReason::Draft);
         }
         if status.freshness == SourceFreshness::SourceChanged
-            || pending.is_some_and(|r| {
-                r.old_source
-                    .as_ref()
-                    .is_some_and(|old| old != &status.current)
-            })
+            || pending
+                .and_then(|record| record.old_source.as_ref())
+                .is_some_and(|old| {
+                    *differs
+                        .entry((Arc::as_ptr(&old.0), Arc::as_ptr(&status.current.0)))
+                        .or_insert_with(|| old != &status.current)
+                })
         {
             reasons.push(ReviewReason::SourceChanged);
         }
@@ -87,6 +98,14 @@ pub fn review_queue(
             || pending.is_some_and(|record| record.old_source.is_none())
         {
             reasons.push(ReviewReason::Untracked);
+        }
+        if !filters.is_empty() && !reasons.iter().any(|reason| filters.contains(reason)) {
+            continue;
+        }
+        // The assessment copies the source text; only rows that need it get one.
+        if !reasons.is_empty() && !page.contains(&total) {
+            total += 1;
+            continue;
         }
         let assessment = crate::service::assessment::assess(
             &destination.key,
@@ -117,7 +136,9 @@ pub fn review_queue(
         if reasons.is_empty() && diagnostics.is_empty() {
             continue;
         }
-        if !filters.is_empty() && !reasons.iter().any(|reason| filters.contains(reason)) {
+        let in_page = page.contains(&total);
+        total += 1;
+        if !in_page {
             continue;
         }
         let source_text = assessment
@@ -152,13 +173,7 @@ pub fn review_queue(
             diagnostics,
         });
     }
-    let total = items.len();
-    let end = query.offset.saturating_add(query.batch_size).min(total);
-    let items = items
-        .into_iter()
-        .skip(query.offset)
-        .take(query.batch_size)
-        .collect();
+    let end = page.end.min(total);
     Ok(ReviewPage {
         tracking: view.tracking,
         items,

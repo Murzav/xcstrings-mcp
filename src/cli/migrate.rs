@@ -7,7 +7,7 @@ use xcstrings_mcp::io::fs::FsFileStore;
 use xcstrings_mcp::model::xcstrings::MigrationExtractionState;
 use xcstrings_mcp::service::migrate::{self, FileSelection, parse_sources, select_tables};
 use xcstrings_mcp::service::strings_parser::{
-    DiscoveredStringsFile, StringsFileType, discover_strings_files, extract_locale_from_path,
+    DiscoveredStringsFile, StringsFileType, extract_locale_from_path, legacy_files,
 };
 use xcstrings_mcp::workflow_operation::edit::{read_optional_catalog, replace_catalog};
 
@@ -80,8 +80,9 @@ fn execute(options: MigrateOptions, json: bool) -> Result<ExitCode, XcStringsErr
     }
 
     // 2. Discover files
+    let store = FsFileStore::new();
     let discovered: Vec<DiscoveredStringsFile> = if let Some(dir) = &directory {
-        discover_strings_files(dir)?
+        legacy_files(store.lproj_files(dir)?)
     } else {
         let mut result = Vec::with_capacity(files.len());
         for path in &files {
@@ -126,7 +127,6 @@ fn execute(options: MigrateOptions, json: bool) -> Result<ExitCode, XcStringsErr
     let discovered = selected.files;
 
     // 3. Read and parse each file
-    let store = FsFileStore::new();
     let sources = parse_sources(&discovered, |path| store.read_bytes(path))?;
     let mut parse_warnings: Vec<String> = selected.warning.into_iter().collect();
     parse_warnings.extend(sources.warnings);

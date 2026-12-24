@@ -176,6 +176,9 @@ mod cas_tests;
 #[cfg(test)]
 mod source_guard_tests;
 
+#[cfg(test)]
+mod string_set_tests;
+
 fn response(
     guidance: &GuidanceSnapshot,
     file: &crate::model::xcstrings::XcStringsFile,

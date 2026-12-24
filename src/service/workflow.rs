@@ -1,6 +1,7 @@
 //! Pure source freshness, review and checkpoint plans. No filesystem access.
 mod approval;
 mod document;
+mod packed;
 mod queue;
 mod read;
 mod rename;

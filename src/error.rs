@@ -34,6 +34,7 @@ use std::path::PathBuf;
 ///         | XcStringsError::NoActiveFile
 ///         | XcStringsError::InvalidBatchSize(_)
 ///         | XcStringsError::FileTooLarge { .. }
+///         | XcStringsError::WriteTooLarge { .. }
 ///         | XcStringsError::FileLocked { .. }
 ///         | XcStringsError::ReadOnlyFile { .. }
 ///         | XcStringsError::ConditionalWriteUnsupported { .. }
@@ -88,6 +89,15 @@ pub enum XcStringsError {
 
     #[error("file too large: {size_mb}MB (max {max_mb}MB)")]
     FileTooLarge { size_mb: u64, max_mb: u64 },
+
+    #[error(
+        "nothing was written: {path} would be {size_bytes} bytes, over the {max_bytes} byte limit for reading it back; raise XCSTRINGS_MAX_FILE_SIZE_MB to allow it"
+    )]
+    WriteTooLarge {
+        path: PathBuf,
+        size_bytes: u64,
+        max_bytes: u64,
+    },
 
     #[error("file is locked by another process (likely Xcode): {path}")]
     FileLocked { path: PathBuf },

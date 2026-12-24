@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{CatalogSnapshot, InputRevisions};
 use crate::model::workflow::{SourceSyncReport, SyncMode};
-use crate::service::workflow;
+use crate::service::{formatter, workflow};
 use crate::{FileStore, XcStringsError};
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -68,16 +68,28 @@ pub fn synchronize(
     // applied after phase one using the actual candidate bytes guarded below.
     let candidate = plan.invalidation.as_ref().unwrap_or(&snapshot.catalog);
     let document = workflow::plan_checkpoint(candidate, &snapshot.workflow, &plan)?;
-    let written_bytes = match &plan.invalidation {
-        Some(candidate) => {
-            let bytes = snapshot.write_catalog(store, candidate)?;
+    // A file over the read limit would lock the user out of the catalog, so both
+    // sizes are checked while neither file has been touched.
+    let catalog_content = plan
+        .invalidation
+        .as_ref()
+        .map(formatter::format_xcstrings)
+        .transpose()?;
+    if let Some(content) = &catalog_content {
+        store.check_writable_size(&snapshot.identity, content)?;
+    }
+    let workflow_content = workflow::format_document(&document)?;
+    store.check_writable_size(&snapshot.workflow_path, &workflow_content)?;
+    let written_bytes = match catalog_content {
+        Some(content) => {
+            let bytes = snapshot.commit_catalog(store, content)?;
             result.catalog_written = true;
             Some(bytes)
         }
         None => None,
     };
     let actual_bytes = written_bytes.as_deref().unwrap_or(&snapshot.catalog_bytes);
-    match snapshot.write_workflow(store, &document, actual_bytes) {
+    match snapshot.commit_workflow(store, &workflow_content, actual_bytes) {
         Ok(()) => result.checkpoint_written = true,
         Err(error) => {
             result.retry_required = true;
