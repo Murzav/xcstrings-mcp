@@ -23,6 +23,12 @@ pub trait FileStore: Send + Sync {
     }
     fn read(&self, path: &Path) -> Result<String, XcStringsError>;
     fn read_bytes(&self, path: &Path) -> Result<Vec<u8>, XcStringsError>;
+    /// Refuse content that this store would later refuse to read. Stores without
+    /// a read limit accept everything.
+    fn check_writable_size(&self, path: &Path, content: &str) -> Result<(), XcStringsError> {
+        let _ = (path, content);
+        Ok(())
+    }
     fn write(&self, path: &Path, content: &str) -> Result<(), XcStringsError>;
     /// Atomically write only if the target still contains `expected` bytes.
     /// `None` means that no filesystem entry may exist at the target, including

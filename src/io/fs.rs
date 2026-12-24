@@ -26,9 +26,12 @@ impl FsFileStore {
             .and_then(|v| v.parse::<u64>().ok())
             .unwrap_or(50);
 
-        Self {
-            max_file_size: max_mb * 1024 * 1024,
-        }
+        Self::with_max_file_size(max_mb * 1024 * 1024)
+    }
+
+    /// Use a read limit in bytes instead of `XCSTRINGS_MAX_FILE_SIZE_MB`.
+    pub fn with_max_file_size(max_file_size: u64) -> Self {
+        Self { max_file_size }
     }
 
     fn validate_path(&self, path: &Path) -> Result<PathBuf, XcStringsError> {
@@ -179,6 +182,18 @@ impl FileStore for FsFileStore {
         }
 
         Ok(fs::read(&canonical)?)
+    }
+
+    fn check_writable_size(&self, path: &Path, content: &str) -> Result<(), XcStringsError> {
+        let size_bytes = content.len() as u64;
+        if size_bytes > self.max_file_size {
+            return Err(XcStringsError::WriteTooLarge {
+                path: path.to_path_buf(),
+                size_bytes,
+                max_bytes: self.max_file_size,
+            });
+        }
+        Ok(())
     }
 
     fn write(&self, path: &Path, content: &str) -> Result<(), XcStringsError> {
