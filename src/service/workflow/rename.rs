@@ -9,7 +9,10 @@ use crate::{
     },
 };
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 /// Whether the key itself is the source text, as Xcode treats a key without one.
 pub fn key_is_source_text(file: &XcStringsFile, key: &str) -> bool {
@@ -36,6 +39,7 @@ pub fn rename_records(
 ) -> Result<Option<WorkflowDocument>, XcStringsError> {
     super::document::validate(document)?;
     let renamer = Renamer { old, new };
+    let mut rewritten = RewrittenSources::new();
     // Clone the document because unrelated and unknown records must survive.
     let mut result = document.clone();
     let recorded = document.contexts.contains_key(old)
@@ -67,7 +71,7 @@ pub fn rename_records(
     }
     if let Some(baseline) = &mut result.source_baseline {
         for (key, snapshot) in &mut baseline.sources {
-            renamer.snapshot(key, snapshot)?;
+            renamer.snapshot(key, snapshot, &mut rewritten)?;
         }
     }
     for record in &mut result.pending_review {
@@ -82,12 +86,15 @@ pub fn rename_records(
         }
         let key = &record.destination.key;
         if let Some(source) = &mut record.old_source {
-            renamer.snapshot(key, source)?;
+            renamer.snapshot(key, source, &mut rewritten)?;
         }
-        renamer.snapshot(key, &mut record.new_source)?;
+        renamer.snapshot(key, &mut record.new_source, &mut rewritten)?;
     }
     Ok((result != *document).then_some(result))
 }
+
+/// Owner key → address of the original source → its rewritten copy.
+type RewrittenSources = HashMap<String, HashMap<*const Value, Arc<Value>>>;
 
 struct Renamer<'a> {
     old: &'a str,
@@ -115,8 +122,22 @@ impl Renamer<'_> {
         }
     }
 
-    fn snapshot(&self, owner: &str, snapshot: &mut SourceSnapshot) -> Result<(), XcStringsError> {
-        let value = &mut snapshot.0;
+    /// Records share their sources, so each distinct one is rewritten once and
+    /// the result is shared in turn. `document` keeps the originals alive, which
+    /// makes their addresses unique.
+    fn snapshot(
+        &self,
+        owner: &str,
+        snapshot: &mut SourceSnapshot,
+        rewritten: &mut RewrittenSources,
+    ) -> Result<(), XcStringsError> {
+        let of_owner = rewritten.entry(owner.to_owned()).or_default();
+        let original = Arc::as_ptr(&snapshot.0);
+        if let Some(done) = of_owner.get(&original) {
+            snapshot.0 = Arc::clone(done);
+            return Ok(());
+        }
+        let mut value = Value::clone(&snapshot.0);
         if value["key"] == self.old {
             value["key"] = json!(self.new);
             self.spell_out_source(&mut value["source"]);
@@ -126,7 +147,8 @@ impl Renamer<'_> {
             self.context(owner, &mut context);
             value["context"] = serde_json::to_value(context)?;
         }
-        *value = versions::canonical(value);
+        snapshot.0 = Arc::new(versions::canonical(&value));
+        of_owner.insert(original, Arc::clone(&snapshot.0));
         Ok(())
     }
 

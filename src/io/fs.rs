@@ -198,6 +198,7 @@ impl FileStore for FsFileStore {
 
     fn write(&self, path: &Path, content: &str) -> Result<(), XcStringsError> {
         let canonical = self.validate_path(path)?;
+        self.check_writable_size(&canonical, content)?;
         atomic_write::write(&canonical, content, ExpectedContent::Any)?;
 
         info!("wrote {} bytes to {}", content.len(), canonical.display());
@@ -211,6 +212,7 @@ impl FileStore for FsFileStore {
         content: &str,
     ) -> Result<(), XcStringsError> {
         let canonical = self.conditional_identity(path)?;
+        self.check_writable_size(&canonical, content)?;
         atomic_write::write(&canonical, content, ExpectedContent::Exact(expected))?;
         info!(
             "conditionally wrote {} bytes to {}",
@@ -228,6 +230,7 @@ impl FileStore for FsFileStore {
         content: &str,
     ) -> Result<(), XcStringsError> {
         let canonical = self.conditional_identity(path)?;
+        self.check_writable_size(&canonical, content)?;
         let identities = inputs
             .iter()
             .map(|input| self.conditional_identity(input.path))

@@ -77,7 +77,14 @@ fn steps(targets: usize) -> Vec<(&'static str, usize)> {
         allocated(|| workflow::review_queue(ID, &second, &restored, &query).unwrap());
     assert_eq!((page.total, page.items.len()), (targets, 1));
     let (_, resync) = allocated(|| sync(&third, &restored, SyncMode::Review));
+    let mut renamed = second.clone();
+    let entry = renamed.strings.shift_remove("k").unwrap();
+    renamed.strings.insert("m".into(), entry);
+    let (records, rename) =
+        allocated(|| workflow::rename_records(&second, &renamed, &restored, "k", "m").unwrap());
+    assert_eq!(records.unwrap().pending_review.len(), targets);
     vec![
+        ("rename", rename),
         ("format", format),
         ("parse", parse),
         ("queue", queue),

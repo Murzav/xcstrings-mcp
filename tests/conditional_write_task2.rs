@@ -209,10 +209,12 @@ fn constructing_a_second_store_cannot_remove_an_active_cooperating_writers_temp(
         ".{}.xcstrings-mcp.tmp",
         target.file_name().unwrap().to_string_lossy()
     ));
-    let content = "x".repeat(128 * 1024 * 1024);
+    const CONTENT_SIZE: usize = 128 * 1024 * 1024;
+    let content = "x".repeat(CONTENT_SIZE);
     let expected = content.as_bytes().to_vec();
     let writer_target = target.clone();
-    let writer = std::thread::spawn(move || FsFileStore::new().write(&writer_target, &content));
+    let store = FsFileStore::with_max_file_size(CONTENT_SIZE as u64);
+    let writer = std::thread::spawn(move || store.write(&writer_target, &content));
 
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
