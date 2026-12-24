@@ -33,7 +33,7 @@ fn entry(format_key: &str, variables: &[(&str, &str, &str)]) -> StringsdictEntry
 }
 
 fn convert_one(entry: &StringsdictEntry) -> Result<ConvertedEntry, XcStringsError> {
-    convert_entry(entry, true, &mut ExpansionBudget::new())
+    convert_entry(entry, true, None, &mut ExpansionBudget::new())
 }
 
 /// Root value, then (name, argNum, `other` form) per substitution.
@@ -362,9 +362,10 @@ fn substitution_limit_is_256_per_entry() {
     assert_eq!((at_limit, over_limit), (256, true));
 }
 
-/// Two placements, each copying a name (5 bytes), a specifier (3) and a form (7):
-/// 2 * (5 + 3 + 7 + 3 * 128) = 798.
-const TWO_PLACEMENTS_SIZE: usize = 798;
+/// Two placements, each copying a name (5 bytes), a specifier (3) and a form (7);
+/// a value of 19 bytes that writes `songs` and `songs_2`; nine texts in all:
+/// 2 * (5 + 3 + 7) + 19 + 5 + 7 + 9 * 128 = 1213.
+const TWO_PLACEMENTS_SIZE: usize = 1213;
 
 fn two_placements() -> StringsdictEntry {
     entry("%#@songs@ %#@songs@", &[("songs", "lld", "%lld ab")])
@@ -374,13 +375,14 @@ fn two_placements() -> StringsdictEntry {
 fn expansion_budget_counts_every_copied_text() {
     let left_after = |available: usize| {
         let mut budget = ExpansionBudget(available);
-        let converted = convert_entry(&two_placements(), true, &mut budget).is_ok();
+        let converted = convert_entry(&two_placements(), true, None, &mut budget).is_ok();
         (converted, budget.0)
     };
 
     assert_eq!(left_after(TWO_PLACEMENTS_SIZE + 1), (true, 1));
     assert_eq!(left_after(TWO_PLACEMENTS_SIZE), (true, 0));
-    assert_eq!(left_after(TWO_PLACEMENTS_SIZE - 1), (false, 797));
+    // Only `songs_2` in the value, 7 + 128 bytes, does not fit.
+    assert_eq!(left_after(TWO_PLACEMENTS_SIZE - 1), (false, 134));
 }
 
 #[test]
@@ -388,8 +390,10 @@ fn expansion_budget_is_shared_by_the_entries_of_a_run() {
     let twice = two_placements();
     let mut budget = ExpansionBudget(TWO_PLACEMENTS_SIZE);
 
-    let first = convert_entry(&twice, true, &mut budget).is_ok();
-    let error = convert_entry(&twice, true, &mut budget).err().unwrap();
+    let first = convert_entry(&twice, true, None, &mut budget).is_ok();
+    let error = convert_entry(&twice, true, None, &mut budget)
+        .err()
+        .unwrap();
 
     assert!(first);
     assert!(matches!(error, XcStringsError::StringsdictParse(_)));
@@ -400,3 +404,6 @@ fn expansion_budget_is_shared_by_the_entries_of_a_run() {
         "{error}"
     );
 }
+
+#[path = "stringsdict_naming_tests.rs"]
+mod naming;

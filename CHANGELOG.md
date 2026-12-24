@@ -16,7 +16,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Fixed
 - `.stringsdict` entries that mix plural variables with other arguments keep their meaning after migration. Strings such as `%@ has %#@songs@`, or variables declared in a different order than they are used, read the wrong argument at runtime and could crash the app; `%#@songs@ in %@` also failed string symbol generation. Catalogs migrated with an earlier version keep the old values: delete such keys and migrate them again. ([#37](https://github.com/Murzav/xcstrings-mcp/issues/37))
-- Plurals whose forms do not show the number as declared (`One song` / `Many songs`, `%02d songs`, `%d songs, %.1f MB`) no longer produce a catalog that Xcode refuses to compile, and all locales of a plural get the same structure.
+- Plurals whose forms do not show the number as declared (`One song` / `Many songs`, `%02d songs`, `%d songs, %.1f MB`) no longer produce a catalog that Xcode refuses to compile, and all locales of a plural get the same structure and substitution names, so validation and XLIFF export pair them.
 - `.stringsdict` files in UTF-16 can be migrated, as `.strings` already could.
 - A plural format key that is exactly `%#@` no longer crashes the migration.
 - A small `.stringsdict` that expands into gigabytes of plural forms is refused instead of exhausting memory.

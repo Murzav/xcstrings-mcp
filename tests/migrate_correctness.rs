@@ -462,3 +462,22 @@ fn plurals_that_expand_far_beyond_their_file_are_refused_without_writing() {
     );
     assert!(!output.exists());
 }
+
+#[test]
+fn translation_with_its_own_variable_name_is_paired_with_its_source() {
+    let english = songs_stringsdict("%#@songs@!");
+    let german = english
+        .replace("songs@", "lieder@")
+        .replace("<key>songs</key>", "<key>lieder</key>");
+    let project = Project::new(&[
+        ("en.lproj/Localizable.stringsdict", &english),
+        ("de.lproj/Localizable.stringsdict", &german),
+    ]);
+
+    project.report("Out.xcstrings", &["--directory", "."]);
+
+    let catalog = project.catalog("Out.xcstrings");
+    let localizations = &catalog["strings"]["playlist"]["localizations"];
+    assert_eq!(localizations["de"]["stringUnit"]["value"], "%#@songs@!");
+    assert_eq!(localizations["de"], localizations["en"]);
+}

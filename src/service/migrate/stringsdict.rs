@@ -40,35 +40,25 @@ impl ExpansionBudget {
         Self(MAX_EXPANSION)
     }
 
-    /// Charge every string that is copied per placement, before copying it.
-    fn charge(
-        &mut self,
-        entry: &StringsdictEntry,
-        placed: &IndexSet<(&str, u32)>,
-    ) -> Result<(), XcStringsError> {
-        let size = placed
-            .iter()
-            .filter_map(|&(name, _)| Some((name, entry.variables.get(name)?)))
-            .flat_map(|(name, variable)| {
-                [name, &variable.format_specifier]
-                    .into_iter()
-                    .chain(variable.forms.values().map(String::as_str))
-            })
-            .fold(0_usize, |size, text| {
-                size.saturating_add(text.len())
-                    .saturating_add(TEXT_OVERHEAD)
-            });
-        self.0 = self.0.checked_sub(size).ok_or_else(|| {
-            XcStringsError::StringsdictParse(format!(
-                "plural substitutions expand to more than {} MB at entry '{}'; \
-                 migrate fewer files at once",
-                MAX_EXPANSION / (1024 * 1024),
-                entry.key
-            ))
-        })?;
+    /// Charge a text of `length` bytes. Call before copying it.
+    fn charge(&mut self, length: usize, entry: &StringsdictEntry) -> Result<(), XcStringsError> {
+        self.0 = length
+            .checked_add(TEXT_OVERHEAD)
+            .and_then(|size| self.0.checked_sub(size))
+            .ok_or_else(|| {
+                XcStringsError::StringsdictParse(format!(
+                    "plural substitutions expand to more than {} MB at entry '{}'; \
+                     migrate fewer files at once",
+                    MAX_EXPANSION / (1024 * 1024),
+                    entry.key
+                ))
+            })?;
         Ok(())
     }
 }
+
+/// (variable, position) → substitution name.
+pub(super) type SubstitutionNames = OrderedMap<(String, u32), String>;
 
 pub(super) struct ConvertedEntry {
     pub localization: Localization,
@@ -77,6 +67,7 @@ pub(super) struct ConvertedEntry {
     /// Defined variables no text refers to. They have no argument, which a
     /// catalog cannot express, and no effect, so they are left out.
     pub unused_variables: Vec<String>,
+    pub names: SubstitutionNames,
 }
 
 /// The variable of a format key that is exactly `%#@name@`, when its forms can
@@ -108,42 +99,45 @@ pub(super) fn fits_plain_variations(entry: &StringsdictEntry) -> bool {
     simple_plural(entry).is_some()
 }
 
+/// `source_names` are the substitution names of the key's source entry.
 pub(super) fn convert_entry(
     entry: &StringsdictEntry,
     plain_variations: bool,
+    source_names: Option<&SubstitutionNames>,
     budget: &mut ExpansionBudget,
 ) -> Result<ConvertedEntry, XcStringsError> {
     if plain_variations && let Some(variable) = simple_plural(entry) {
         return Ok(ConvertedEntry {
             localization: Localization {
-                variations: Some(plural_variations(&variable.forms, str::to_owned)),
+                variations: Some(plural_variations(&variable.forms, |form| {
+                    Ok(form.to_owned())
+                })?),
                 ..Default::default()
             },
             undefined_variables: Vec::new(),
             unused_variables: Vec::new(),
+            names: SubstitutionNames::new(),
         });
     }
 
-    let placements = Placements::collect(entry, budget)?;
-    let substitutions: OrderedMap<String, Substitution> = placements
-        .names
-        .iter()
-        .filter_map(|(&(variable, position), name)| {
-            let variable = entry.variables.get(variable)?;
-            let own = Some((position, variable.format_specifier.as_str()));
-            let substitution = Substitution {
-                arg_num: Some(position),
-                format_specifier: Some(variable.format_specifier.clone()),
-                variations: Some(plural_variations(&variable.forms, |form| {
-                    placements.rewrite(form, position, own)
-                })),
-                ..Default::default()
-            };
-            Some((name.clone(), substitution))
-        })
-        .collect();
+    let placements = Placements::collect(entry, source_names, budget)?;
+    let mut substitutions = OrderedMap::with_capacity(placements.names.len());
+    for (&(variable, position), name) in &placements.names {
+        let variable = &entry.variables[variable];
+        budget.charge(variable.format_specifier.len(), entry)?;
+        let own = Some((position, variable.format_specifier.as_str()));
+        let substitution = Substitution {
+            arg_num: Some(position),
+            format_specifier: Some(variable.format_specifier.clone()),
+            variations: Some(plural_variations(&variable.forms, |form| {
+                placements.rewrite(form, position, own, budget)
+            })?),
+            ..Default::default()
+        };
+        substitutions.insert(name.clone(), substitution);
+    }
 
-    let value = placements.rewrite(&entry.format_key, 1, None);
+    let value = placements.rewrite(&entry.format_key, 1, None, budget)?;
     let unused_variables = entry
         .variables
         .keys()
@@ -162,28 +156,32 @@ pub(super) fn convert_entry(
             .map(str::to_owned)
             .collect(),
         unused_variables,
+        names: placements
+            .names
+            .into_iter()
+            .map(|((variable, position), name)| ((variable.to_owned(), position), name))
+            .collect(),
     })
 }
 
 fn plural_variations<'a>(
     forms: impl IntoIterator<Item = (&'a String, &'a String)>,
-    mut convert: impl FnMut(&str) -> String,
-) -> Variations {
-    let plural: OrderedMap<String, Localization> = forms
-        .into_iter()
-        .map(|(category, value)| {
-            let unit = StringUnit::new(TranslationState::Translated, convert(value));
-            (category.clone(), Localization::with_unit(unit))
-        })
-        .collect();
-    Variations {
+    mut convert: impl FnMut(&str) -> Result<String, XcStringsError>,
+) -> Result<Variations, XcStringsError> {
+    let mut plural = OrderedMap::new();
+    for (category, value) in forms {
+        let unit = StringUnit::new(TranslationState::Translated, convert(value)?);
+        plural.insert(category.clone(), Localization::with_unit(unit));
+    }
+    Ok(Variations {
         plural: Some(plural),
         ..Default::default()
-    }
+    })
 }
 
 /// Which argument every plural variable formats, and the substitution names.
 struct Placements<'a> {
+    entry: &'a StringsdictEntry,
     /// (variable, position) → substitution name, in declaration order. A catalog
     /// substitution has one `argNum`, so a variable used for two arguments needs
     /// two substitutions.
@@ -195,6 +193,7 @@ impl<'a> Placements<'a> {
     /// Follow every reference from the format key through the plural forms.
     fn collect(
         entry: &'a StringsdictEntry,
+        source_names: Option<&SubstitutionNames>,
         budget: &mut ExpansionBudget,
     ) -> Result<Self, XcStringsError> {
         let mut placed: IndexSet<(&'a str, u32)> = IndexSet::new();
@@ -210,7 +209,7 @@ impl<'a> Placements<'a> {
                     }
                     None => {}
                 }
-                if placed.len() > MAX_PLACEMENTS {
+                if placed.len() + undefined.len() > MAX_PLACEMENTS {
                     return Err(XcStringsError::StringsdictParse(format!(
                         "entry '{}' needs more than {MAX_PLACEMENTS} plural substitutions; \
                          do its variables reference each other?",
@@ -230,37 +229,60 @@ impl<'a> Placements<'a> {
             next += 1;
         }
 
-        budget.charge(entry, &placed)?;
-
         // Names must not depend on word order, which differs between locales:
         // the lowest argument keeps the variable's name, others get a suffix.
         placed
             .sort_by_cached_key(|&(name, position)| (entry.variables.get_index_of(name), position));
-        let mut taken: HashSet<String> = placed
-            .iter()
-            .map(|&(name, _)| name)
-            .chain(undefined.iter().copied())
-            .map(str::to_owned)
-            .collect();
+
         let mut names: OrderedMap<(&'a str, u32), String> = OrderedMap::with_capacity(placed.len());
+        let mut generated: HashSet<String> = HashSet::new();
         let mut previous = None;
-        for (variable, position) in placed {
+        for &(variable, position) in &placed {
+            if let Some(name) = source_names
+                .and_then(|source| source_name(source, &placed, variable, position))
+                .filter(|name| !undefined.contains(*name))
+            {
+                budget.charge(name.len(), entry)?;
+                names.insert((variable, position), name.to_owned());
+                continue;
+            }
+
+            // A name the source uses for another argument would pair with it.
+            let in_source = |name: &str| {
+                source_names.is_some_and(|source| source.values().any(|used| used == name))
+            };
+            budget.charge(variable.len(), entry)?;
             let mut name = variable.to_owned();
-            if previous == Some(variable) {
+            if previous == Some(variable) || in_source(variable) {
                 name = format!("{variable}_{position}");
-                while !taken.insert(name.clone()) {
+                while in_source(&name)
+                    || undefined.contains(name.as_str())
+                    || placed.iter().any(|&(placed, _)| placed == name)
+                    || !generated.insert(name.clone())
+                {
                     name.push('_');
                 }
             }
             previous = Some(variable);
             names.insert((variable, position), name);
         }
-        Ok(Self { names, undefined })
+        Ok(Self {
+            entry,
+            names,
+            undefined,
+        })
     }
 
     /// Rewrite `text`, whose implicit numbering starts at `first`, with explicit
     /// positions. `own` is the argument and specifier `%arg` stands for.
-    fn rewrite(&self, text: &str, first: u32, own: Option<(u32, &str)>) -> String {
+    fn rewrite(
+        &self,
+        text: &str,
+        first: u32,
+        own: Option<(u32, &str)>,
+        budget: &mut ExpansionBudget,
+    ) -> Result<String, XcStringsError> {
+        budget.charge(text.len(), self.entry)?;
         let mut result = String::with_capacity(text.len() + 8);
         let mut copied = 0;
         for (token, position) in numbered_tokens(text, first) {
@@ -279,14 +301,37 @@ impl<'a> Placements<'a> {
                 .names
                 .get(&(variable, position))
                 .map_or(variable, String::as_str);
+            // The name can be longer than the one it replaces.
+            budget.charge(name.len(), self.entry)?;
             match token.position {
                 Some(position) => result.push_str(&format!("%{position}$#@{name}@")),
                 None => result.push_str(&format!("%#@{name}@")),
             }
         }
         result.push_str(&text[copied..]);
-        result
+        Ok(result)
     }
+}
+
+/// The source's name for the same argument: that of the same variable, or of the
+/// only plural there when the translation merely calls the variable differently.
+fn source_name<'s>(
+    source: &'s SubstitutionNames,
+    placed: &IndexSet<(&str, u32)>,
+    variable: &str,
+    position: u32,
+) -> Option<&'s str> {
+    let mut same_argument = source.iter().filter(|((_, at), _)| *at == position);
+    if let Some((_, name)) = same_argument
+        .clone()
+        .find(|((name, _), _)| name == variable)
+    {
+        return Some(name);
+    }
+    let (_, name) = same_argument.next()?;
+    let is_only = same_argument.next().is_none()
+        && placed.iter().filter(|(_, at)| *at == position).count() == 1;
+    is_only.then_some(name)
 }
 
 /// `%arg` directly before a word character would read as a longer word, and a
