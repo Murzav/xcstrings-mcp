@@ -3,7 +3,7 @@
 mod merge_support;
 use merge_support::*;
 use serde_json::{Value, json};
-use xcstrings_mcp::service::semantic_merge::ConflictChoice;
+use xcstrings_mcp::service::semantic_merge::{ConflictChoice, MergeOptions, prepare_merge};
 
 #[test]
 fn every_resolution_of_a_shape_conflict_yields_one_input_shape() {
@@ -127,6 +127,25 @@ fn source_disconnected_from_its_substitution_is_an_introduced_error() {
         clean.report.introduced_validation_issues[0].message,
         "substitution 'n' has no reference in a parent stringUnit"
     );
+}
+
+#[test]
+fn duplicate_members_are_rejected_in_every_input() {
+    let clean = catalog(entry(json!({"en": unit("A")})));
+    let duplicate =
+        br#"{"sourceLanguage":"en","strings":{"k":{"comment":"lost"},"k":{}},"version":"1.0"}"#;
+    for (inputs, label) in [
+        ([&duplicate[..], &clean, &clean], "base"),
+        ([&clean, &duplicate[..], &clean], "current"),
+        ([&clean, &clean, &duplicate[..]], "incoming"),
+    ] {
+        let [base, current, incoming] = inputs;
+        let error = prepare_merge(base, current, incoming, &MergeOptions::default()).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!("JSON parse error: {label}: duplicate JSON member 'k' at line 1 column 60")
+        );
+    }
 }
 
 #[test]

@@ -115,8 +115,13 @@ pub fn prepare_merge(
 
 pub(crate) fn parse_raw(bytes: &[u8], label: &str) -> Result<Value, XcStringsError> {
     let text = strip_bom_text(bytes, label)?;
-    serde_json::from_str(text)
-        .map_err(|error| XcStringsError::JsonParse(format!("{label}: {error}")))
+    // A plain Value would silently keep only the last of two equal keys.
+    parser::parse_unique_json(text).map_err(|error| match error {
+        XcStringsError::JsonParse(message) => {
+            XcStringsError::JsonParse(format!("{label}: {message}"))
+        }
+        other => other,
+    })
 }
 
 fn strip_bom_text<'a>(bytes: &'a [u8], label: &str) -> Result<&'a str, XcStringsError> {
