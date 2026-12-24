@@ -11,11 +11,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 ### Added
 - `migrate --table NAME` (CLI) and `table` (`import_strings`) migrate one table of a directory, e.g. `InfoPlist`. ([#36](https://github.com/Murzav/xcstrings-mcp/issues/36))
 - Every MCP tool now carries a title and `readOnlyHint` / `destructiveHint` / `openWorldHint` annotations, so clients can run reads freely and ask before tools that overwrite or remove catalog content.
+- `merge_xcstrings` and `merge` report `invalidated_destinations`: the translations a merge turned into drafts because their source text changed. ([#47](https://github.com/Murzav/xcstrings-mcp/issues/47))
+- Rust library: `FileStore::lproj_files`, `FileStore::check_writable_size`, `FsFileStore::with_max_file_size`, `strings_parser::legacy_files` and `XcStringsError::WriteTooLarge`. ([#51](https://github.com/Murzav/xcstrings-mcp/issues/51), [#52](https://github.com/Murzav/xcstrings-mcp/issues/52))
 
 ### Changed
 - **BREAKING:** migrating a directory that holds several tables without choosing one is now refused, and the error lists the tables. Previously all of them ended up in one catalog, where `InfoPlist` keys no longer localized anything. Explicitly listed files may still span tables; the report warns about it. ([#36](https://github.com/Murzav/xcstrings-mcp/issues/36))
 - **BREAKING:** `total_keys`, `plural_keys` and `locales_imported[].keys_count` in the migration report, and the CLI line `Migrated N keys`, count only the keys the run added; `plural_keys` also counts plurals that only a translation has. `total_keys` used to be the size of the whole output catalog. ([#38](https://github.com/Murzav/xcstrings-mcp/issues/38))
 - **BREAKING:** migrating into an existing catalog with a different source language is refused; it used to add keys without a source text and report the requested language.
+- **BREAKING:** tools refuse arguments they do not declare, at the top level and inside request objects, instead of ignoring them. Previously `add_locale` with `dry_run: true` wrote the file. ([#55](https://github.com/Murzav/xcstrings-mcp/issues/55))
+- **BREAKING:** `validate --locale` and `validate_translations` fail for a locale the catalog does not contain instead of reporting no issues. ([#55](https://github.com/Murzav/xcstrings-mcp/issues/55))
+- **BREAKING:** sidecars (`<catalog>.xcstrings-mcp.json`) with pending reviews use schema version 2, which stores each source once and is about 3.5 times smaller in our measurements. Version 1 is still read and is converted on the next write; 3.x refuses version 2 without changing it. ([#51](https://github.com/Murzav/xcstrings-mcp/issues/51))
+- **BREAKING:** XLIFF export writes the healthy keys and lists the others in `skipped` instead of failing as a whole; the CLI then exits with 2. It exits with 1 when the XLIFF or its source-version map is not written. ([#49](https://github.com/Murzav/xcstrings-mcp/issues/49), [#51](https://github.com/Murzav/xcstrings-mcp/issues/51))
+- **BREAKING:** a merge conflict between a plain text and variations, or between plural and device variations, is one conflict for the whole node instead of one per field, so its pointer and conflict ID differ from 3.x. ([#47](https://github.com/Murzav/xcstrings-mcp/issues/47))
+- **BREAKING:** validation, submission, approval and merge report more translations that break at run time as errors: a substitution that formats a different argument than the source substitution of the same name (`substitution_argument_mismatch`), a plural form that reads the number as another type and crashes the app (`plural_argument_conflict`), and arguments dropped where the source has device variants without `other` or where the key is the source text. ([#47](https://github.com/Murzav/xcstrings-mcp/issues/47), [#56](https://github.com/Murzav/xcstrings-mcp/issues/56))
+- **BREAKING (Rust library API):** `MergeReport`, `XliffImportReport` and `PreparedExport` have new fields; `SourceSnapshot` holds `Arc<Value>`; `strings_parser::discover_strings_files` is replaced by `FileStore::lproj_files` and `strings_parser::legacy_files`. ([#47](https://github.com/Murzav/xcstrings-mcp/issues/47), [#48](https://github.com/Murzav/xcstrings-mcp/issues/48), [#49](https://github.com/Murzav/xcstrings-mcp/issues/49), [#51](https://github.com/Murzav/xcstrings-mcp/issues/51), [#52](https://github.com/Murzav/xcstrings-mcp/issues/52))
+- XLIFF import skips `shouldTranslate: false` keys and lists them in `skipped`. Targets in a `rejected-*` state become `needs_review`. ([#48](https://github.com/Murzav/xcstrings-mcp/issues/48))
+- Source sync and the review queue no longer slow down quadratically on large catalogs. ([#51](https://github.com/Murzav/xcstrings-mcp/issues/51))
 
 ### Fixed
 - The server introduces itself to MCP clients as `xcstrings-mcp` with its own version instead of the SDK's name and version.
@@ -26,6 +37,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - A plural format key that is exactly `%#@` no longer crashes the migration.
 - A small `.stringsdict` that expands into gigabytes of plural forms is refused instead of exhausting memory.
 - Merging into an existing catalog no longer warns about adding keys that it skips. ([#38](https://github.com/Murzav/xcstrings-mcp/issues/38))
+- Several processes editing one catalog no longer lose each other's changes. Simple edits are reapplied to the new content; `create_xcstrings`, `import_strings` and `migrate` refuse to overwrite a file that changed. ([#46](https://github.com/Murzav/xcstrings-mcp/issues/46))
+- CLI `add-locale`, `remove-locale` and `migrate` no longer report success when the write fails. ([#46](https://github.com/Murzav/xcstrings-mcp/issues/46))
+- `merge_xcstrings` no longer keeps a translation ready when nobody made it for the merged source text; it becomes `needs_review` and keeps its text. ([#47](https://github.com/Murzav/xcstrings-mcp/issues/47))
+- `merge_xcstrings` rejects an input that contains the same key twice, and resolving a source-language conflict can no longer write both a text and variations into one node. ([#47](https://github.com/Murzav/xcstrings-mcp/issues/47))
+- XLIFF import no longer adds blank plural forms missing from the file, updates `pt-BR` when the file says `pt-br`, and accepts CRLF files, standard state qualifiers, `<note>` before `<target>`, and a source language of another region when every source text matches. ([#48](https://github.com/Murzav/xcstrings-mcp/issues/48))
+- Exported plurals, substitutions and device variations can be imported again, also when a translation shows an argument only inside its substitution forms. ([#49](https://github.com/Murzav/xcstrings-mcp/issues/49), [#57](https://github.com/Murzav/xcstrings-mcp/issues/57))
+- A failed or interrupted XLIFF export no longer leaves a source-version map beside an XLIFF it was not made for, which import could accept as current. ([#51](https://github.com/Murzav/xcstrings-mcp/issues/51))
+- Format validation accepts `%lf`, `%li`, argument names such as `%1$(count)lld`, and a plural form that shows the number the source form omits. It reports undefined and circular substitution references. ([#50](https://github.com/Murzav/xcstrings-mcp/issues/50))
+- Every write is refused when the result would be larger than the server can read back, instead of leaving an unreadable catalog or sidecar. ([#51](https://github.com/Murzav/xcstrings-mcp/issues/51))
+- `migrate --directory` and `import_strings` no longer hang when the tree contains a symlink to a parent directory. ([#52](https://github.com/Murzav/xcstrings-mcp/issues/52))
+- `.strings` files are read as Apple's parser reads them: escapes, unquoted keys and values, comments inside entries, and CR line endings, which used to lose every entry after a `//` comment. ([#52](https://github.com/Murzav/xcstrings-mcp/issues/52))
+- An empty `<string/>` in `.stringsdict` no longer shifts the following plural forms; entries with nested device rules are reported instead of failing the file. ([#52](https://github.com/Murzav/xcstrings-mcp/issues/52))
+- Writing a file keeps its permissions, and a read-only file is refused with a clear error instead of being replaced. ([#53](https://github.com/Murzav/xcstrings-mcp/issues/53))
+- Numbers of any size and precision in unknown fields keep their digits when a catalog is written or merged. ([#47](https://github.com/Murzav/xcstrings-mcp/issues/47), [#53](https://github.com/Murzav/xcstrings-mcp/issues/53))
+- `rename_key` keeps the key's source tracking, pending reviews and authored context. A key without its own source text needs review after a rename, and the response says so in `source_text_changed`. ([#54](https://github.com/Murzav/xcstrings-mcp/issues/54))
+- `add_locale` refuses the source language even if no key has an explicit source text. ([#55](https://github.com/Murzav/xcstrings-mcp/issues/55))
+- `submit_translations` rejects plain text for String Set keys instead of replacing the set. ([#55](https://github.com/Murzav/xcstrings-mcp/issues/55))
+- The review queue shows a real source text instead of the key when the source has device variants without `other`.
 
 ### Security
 - Dependency updates (rmcp 3.17, tokio 1.55, serde_json 1.0.157) clear RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659 reported by `cargo deny`.
@@ -34,6 +63,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - `migrate --directory` / `import_strings(directory)` on a project with several tables: run once per table with `--table` / `table` and its own output file. To keep combining tables, list the files with `--files` / `file_paths`.
 - Read the size of the catalog from `info --json` or `get_coverage`, not from `total_keys` of a migration report.
 - Pass the output catalog's own `sourceLanguage` as `--source-language`, or migrate into a new file.
+- **Teams:** upgrade everyone who shares a committed sidecar at the same time. 3.x answers `unsupported_workflow_version: 2` and leaves the file untouched; it can read the sidecar again once all reviews are approved and `sync_source_changes` has been applied. No manual conversion is needed. ([#51](https://github.com/Murzav/xcstrings-mcp/issues/51))
+- **Sidecar already over the read limit:** raise `XCSTRINGS_MAX_FILE_SIZE_MB` until a write converts it, or delete the sidecar, which discards its baseline, authored context and review evidence. ([#51](https://github.com/Murzav/xcstrings-mcp/issues/51))
+- **Calls with extra arguments:** remove arguments a tool does not declare; the error names them. ([#55](https://github.com/Murzav/xcstrings-mcp/issues/55))
+- **New validation errors:** for `substitution_argument_mismatch` give the substitution the source's `argNum` or a name the source does not use. For `plural_argument_conflict` number the arguments in the form without the number (`One file for %2$@`), in the source as well. ([#47](https://github.com/Murzav/xcstrings-mcp/issues/47), [#56](https://github.com/Murzav/xcstrings-mcp/issues/56))
+- **Merging:** run saved dry runs again, since conflict IDs may differ. After a merge, review the entries of `invalidated_destinations`. ([#47](https://github.com/Murzav/xcstrings-mcp/issues/47))
+- **XLIFF scripts:** treat exit code 2 of `export` as "written, with skipped keys", and read `skipped` in the JSON report. ([#49](https://github.com/Murzav/xcstrings-mcp/issues/49))
+- **`.strings` migration:** unknown escapes drop the backslash as Foundation does (`\p` becomes `p`), so a repeated migration can give different text or keys. ([#52](https://github.com/Murzav/xcstrings-mcp/issues/52))
+- **Rust library:** replace `discover_strings_files(root)` with `legacy_files(store.lproj_files(root)?)` and build snapshots with `SourceSnapshot(Arc::new(value))`. Custom `FileStore` implementations must implement `lproj_files` to support directory import. ([#51](https://github.com/Murzav/xcstrings-mcp/issues/51), [#52](https://github.com/Murzav/xcstrings-mcp/issues/52))
 
 ## [3.1.0] - 2026-12-04
 
