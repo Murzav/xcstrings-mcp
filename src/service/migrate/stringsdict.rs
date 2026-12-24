@@ -25,6 +25,46 @@ use crate::service::stringsdict_parser::{PluralVariable, StringsdictEntry};
 /// otherwise never stop producing placements.
 const MAX_PLACEMENTS: usize = 256;
 
+/// Bounds what one run may expand to. Every placement copies all forms of its
+/// variable, so a file within the read limit could otherwise grow 256-fold.
+const MAX_EXPANSION: usize = 64 * 1024 * 1024;
+
+/// Approximate size of a written plural form besides its text.
+const FORM_OVERHEAD: usize = 128;
+
+/// The part of [`MAX_EXPANSION`] still unused, shared by all entries of a run.
+pub(super) struct ExpansionBudget(usize);
+
+impl ExpansionBudget {
+    pub(super) const fn new() -> Self {
+        Self(MAX_EXPANSION)
+    }
+
+    fn charge(
+        &mut self,
+        entry: &StringsdictEntry,
+        placements: &Placements<'_>,
+    ) -> Result<(), XcStringsError> {
+        let size = placements
+            .names
+            .keys()
+            .filter_map(|&(name, _)| entry.variables.get(name))
+            .flat_map(|variable| variable.forms.values())
+            .fold(0_usize, |size, form| {
+                size.saturating_add(form.len().saturating_add(FORM_OVERHEAD))
+            });
+        self.0 = self.0.checked_sub(size).ok_or_else(|| {
+            XcStringsError::StringsdictParse(format!(
+                "plural substitutions expand to more than {} MB at entry '{}'; \
+                 migrate fewer files at once",
+                MAX_EXPANSION / (1024 * 1024),
+                entry.key
+            ))
+        })?;
+        Ok(())
+    }
+}
+
 pub(super) struct ConvertedEntry {
     pub localization: Localization,
     /// Referenced variables the entry does not define as plural rules.
@@ -66,6 +106,7 @@ pub(super) fn fits_plain_variations(entry: &StringsdictEntry) -> bool {
 pub(super) fn convert_entry(
     entry: &StringsdictEntry,
     plain_variations: bool,
+    budget: &mut ExpansionBudget,
 ) -> Result<ConvertedEntry, XcStringsError> {
     if plain_variations && let Some(variable) = simple_plural(entry) {
         return Ok(ConvertedEntry {
@@ -79,6 +120,7 @@ pub(super) fn convert_entry(
     }
 
     let placements = Placements::collect(entry)?;
+    budget.charge(entry, &placements)?;
     let substitutions: OrderedMap<String, Substitution> = placements
         .names
         .iter()

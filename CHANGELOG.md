@@ -19,6 +19,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 - Plurals whose forms do not show the number as declared (`One song` / `Many songs`, `%02d songs`, `%d songs, %.1f MB`) no longer produce a catalog that Xcode refuses to compile, and all locales of a plural get the same structure.
 - `.stringsdict` files in UTF-16 can be migrated, as `.strings` already could.
 - A plural format key that is exactly `%#@` no longer crashes the migration.
+- A small `.stringsdict` that expands into gigabytes of plural forms is refused instead of exhausting memory.
 - Merging into an existing catalog no longer warns about adding keys that it skips. ([#38](https://github.com/Murzav/xcstrings-mcp/issues/38))
 
 ### Security

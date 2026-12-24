@@ -9,6 +9,7 @@ use crate::model::xcstrings::{
 };
 use crate::service::strings_parser::StringsEntry;
 use crate::service::stringsdict_parser::StringsdictEntry;
+use stringsdict::ExpansionBudget;
 
 mod sources;
 mod stringsdict;
@@ -100,6 +101,7 @@ pub fn build_xcstrings_from_legacy_with_state(
     let mut skipped: HashSet<&str> = HashSet::new();
     let mut created_plurals: HashSet<&str> = HashSet::new();
     let mut substituted: HashSet<&str> = HashSet::new();
+    let mut budget = ExpansionBudget::new();
     let mut created: OrderedMap<&str, CreatedEntries<'_>> =
         OrderedMap::with_capacity(locale_data.len());
     for (locale, data) in locale_data {
@@ -185,7 +187,13 @@ pub fn build_xcstrings_from_legacy_with_state(
         let mut localizations = OrderedMap::new();
         localizations.insert(
             source_language.to_owned(),
-            convert_plural(entry, source_language, &substituted, &mut warnings)?,
+            convert_plural(
+                entry,
+                source_language,
+                &substituted,
+                &mut budget,
+                &mut warnings,
+            )?,
         );
 
         if !plural_entries.insert(&entry.key) {
@@ -326,7 +334,7 @@ pub fn build_xcstrings_from_legacy_with_state(
                 .get_or_insert_with(OrderedMap::new);
             localizations.insert(
                 locale.to_owned(),
-                convert_plural(entry, locale, &substituted, &mut warnings)?,
+                convert_plural(entry, locale, &substituted, &mut budget, &mut warnings)?,
             );
         }
     }
@@ -393,9 +401,11 @@ fn convert_plural(
     entry: &StringsdictEntry,
     locale: &str,
     substituted: &HashSet<&str>,
+    budget: &mut ExpansionBudget,
     warnings: &mut Vec<String>,
 ) -> Result<Localization, XcStringsError> {
-    let converted = stringsdict::convert_entry(entry, !substituted.contains(entry.key.as_str()))?;
+    let plain_variations = !substituted.contains(entry.key.as_str());
+    let converted = stringsdict::convert_entry(entry, plain_variations, budget)?;
     for variable in &converted.undefined_variables {
         warnings.push(format!(
             "key '{}' in locale '{locale}' refers to '{variable}', which is not a plural rule",
