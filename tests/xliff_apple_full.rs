@@ -191,12 +191,6 @@ macro_rules! rejects_unit {
     }
 }
 rejects_unit!(
-    rejects_nontranslatable_key,
-    json!({"shouldTranslate":false}),
-    r#"<trans-unit id="item"><source>item</source><target>article</target></trans-unit>"#,
-    "not_translatable"
-);
-rejects_unit!(
     rejects_unsupported_state,
     json!({}),
     r#"<trans-unit id="item"><source>item</source><target state="vendor-state">article</target></trans-unit>"#,
@@ -302,7 +296,7 @@ fn initializes_source_substitution_parent_as_draft_for_leaf_only_import() {
     let value = serde_json::to_value(plan.candidate.unwrap()).unwrap();
     assert_eq!(
         value["strings"]["count"]["localizations"]["fr"],
-        json!({"stringUnit":{"state":"new","value":"Total %#@COUNT@"},"substitutions":{"COUNT":{"argNum":1,"formatSpecifier":"lld","variations":{"plural":{"one":{"stringUnit":{"state":"translated","value":"%arg article"}},"many":{"stringUnit":{"state":"new","value":""}},"other":{"stringUnit":{"state":"new","value":""}}}}}}})
+        json!({"stringUnit":{"state":"new","value":"Total %#@COUNT@"},"substitutions":{"COUNT":{"argNum":1,"formatSpecifier":"lld","variations":{"plural":{"one":{"stringUnit":{"state":"translated","value":"%arg article"}}}}}}})
     );
 }
 
@@ -320,7 +314,7 @@ fn initializes_source_substitution_metadata_for_parent_only_import() {
     let value = serde_json::to_value(plan.candidate.unwrap()).unwrap();
     assert_eq!(
         value["strings"]["count"]["localizations"]["fr"],
-        json!({"stringUnit":{"state":"translated","value":"Total cible %#@COUNT@"},"substitutions":{"COUNT":{"argNum":1,"formatSpecifier":"lld","variations":{"plural":{"one":{"stringUnit":{"state":"new","value":""}},"many":{"stringUnit":{"state":"new","value":""}},"other":{"stringUnit":{"state":"new","value":""}}}}}}})
+        json!({"stringUnit":{"state":"translated","value":"Total cible %#@COUNT@"},"substitutions":{"COUNT":{"argNum":1,"formatSpecifier":"lld","variations":{"plural":{"other":{"stringUnit":{"state":"new","value":"%arg items"}}}}}}})
     );
 }
 

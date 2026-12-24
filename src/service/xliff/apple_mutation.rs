@@ -1,7 +1,4 @@
-use super::{
-    apple_import::Work,
-    apple_substitutions::{self, Metadata},
-};
+use super::{apple_import::Work, apple_substitutions::Metadata};
 use crate::model::xcstrings::{
     Localization, Substitution, Variations, XcStringsFile, paths::LeafStep,
 };
@@ -12,31 +9,6 @@ pub(super) fn apply(
     value: String,
     metadata: &Metadata,
 ) -> Result<(), String> {
-    let source = file
-        .strings
-        .get(&work.destination.key)
-        .and_then(|entry| entry.localizations.as_ref())
-        .and_then(|locales| locales.get(&file.source_language));
-    let needs_substitution = work
-        .destination
-        .path
-        .iter()
-        .any(|step| matches!(step, LeafStep::Substitution(_)))
-        || !apple_substitutions::references(&value)?.is_empty();
-    // The candidate owns the initialized source shape independently of its source locale.
-    let template = if needs_substitution {
-        source
-            .map(|source| {
-                crate::service::assessment::initialize_locale(
-                    Some(source),
-                    &work.destination.locale,
-                )
-            })
-            .transpose()
-            .map_err(|error| error.to_string())?
-    } else {
-        None
-    };
     let entry = file
         .strings
         .get_mut(&work.destination.key)
@@ -45,32 +17,18 @@ pub(super) fn apply(
         .localizations
         .get_or_insert_with(Default::default)
         .entry(work.destination.locale.clone())
-        .or_insert_with(|| template.clone().unwrap_or_default());
+        .or_default();
     let node = ensure_node(
         loc,
         &work.destination.path,
         &work.destination.key,
         &mut Vec::new(),
         metadata,
-        template.as_ref(),
     )?;
     if node.variations.is_some() {
         return Err("simple target write would flatten an existing variation tree".into());
     }
-    let references = apple_substitutions::references(&value)?;
     node.set_translation(work.state.clone(), value);
-    for reference in references {
-        if let Some(sub) = template
-            .as_ref()
-            .and_then(|root| root.substitutions.as_ref())
-            .and_then(|subs| subs.get(&reference.name))
-        {
-            loc.substitutions
-                .get_or_insert_with(Default::default)
-                .entry(reference.name)
-                .or_insert_with(|| sub.clone());
-        }
-    }
     Ok(())
 }
 fn ensure_node<'a>(
@@ -79,19 +37,11 @@ fn ensure_node<'a>(
     key: &str,
     parent: &mut Vec<LeafStep>,
     metadata: &Metadata,
-    source: Option<&Localization>,
 ) -> Result<&'a mut Localization, String> {
     let Some((step, rest)) = path.split_first() else {
         return Ok(node);
     };
     if let LeafStep::Substitution(name) = step {
-        if node.string_unit.is_none()
-            && let Some(parent_unit) = source
-                .and_then(|s| apple_substitutions::node(s, parent))
-                .and_then(|n| n.string_unit.as_ref())
-        {
-            node.string_unit = Some(parent_unit.clone());
-        }
         let template = metadata
             .get(&(key.into(), parent.clone(), name.clone()))
             .ok_or("missing substitution metadata")?;
@@ -114,7 +64,6 @@ fn ensure_node<'a>(
             key,
             parent,
             metadata,
-            source,
         );
         parent.pop();
         return result;
@@ -135,7 +84,6 @@ fn ensure_node<'a>(
         key,
         parent,
         metadata,
-        source,
     )
 }
 fn check_metadata(actual: &Substitution, expected: &Substitution) -> Result<(), String> {
@@ -150,7 +98,6 @@ fn ensure_variation<'a>(
     key: &str,
     parent: &mut Vec<LeafStep>,
     metadata: &Metadata,
-    source: Option<&Localization>,
 ) -> Result<&'a mut Localization, String> {
     if !variations.extra.is_empty() {
         return Err("cannot modify an unsupported variation axis".into());
@@ -184,7 +131,7 @@ fn ensure_variation<'a>(
         }
     };
     parent.push(step.clone());
-    let result = ensure_node(node, rest, key, parent, metadata, source);
+    let result = ensure_node(node, rest, key, parent, metadata);
     parent.pop();
     result
 }

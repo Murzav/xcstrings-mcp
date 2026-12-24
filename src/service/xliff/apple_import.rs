@@ -1,5 +1,7 @@
 use super::{
-    apple_export, apple_id, apple_mutation,
+    apple_export, apple_id,
+    apple_locale::{self, SourceMatch},
+    apple_mutation, apple_parents,
     apple_substitutions::{self, Metadata},
 };
 use crate::{
@@ -65,26 +67,29 @@ pub fn plan_import(
         .iter()
         .filter(|f| f.original.as_deref().unwrap_or("") == selected)
     {
-        if section
+        let source_match = section
             .source_language
-            .as_ref()
-            .is_some_and(|s| s != &file.source_language)
-        {
+            .as_deref()
+            .map_or(SourceMatch::Same, |incoming| {
+                apple_locale::match_source(&file.source_language, incoming)
+            });
+        if source_match == SourceMatch::Different {
             return Err(XcStringsError::XliffParse(
                 "selected source-language does not match catalog sourceLanguage".into(),
             ));
         }
-        if section.target_language == file.source_language {
+        let locale = apple_locale::catalog_locale(file, &section.target_language)?;
+        if locale == file.source_language {
             return Err(XcStringsError::XliffParse(
                 "XLIFF import cannot overwrite the source locale".into(),
             ));
         }
-        if !report.locale.is_empty() && report.locale != section.target_language {
+        if !report.locale.is_empty() && report.locale != locale {
             return Err(XcStringsError::XliffParse(
                 "selected file sections use different target languages".into(),
             ));
         }
-        report.locale.clone_from(&section.target_language);
+        report.locale.clone_from(&locale);
         for unit in &section.units {
             let (key, path) = match apple_id::resolve(file, &unit.id) {
                 Ok(v) => v,
@@ -96,10 +101,29 @@ pub fn plan_import(
             let destination = XliffDestination {
                 original: selected.into(),
                 key: key.clone(),
-                locale: section.target_language.clone(),
+                locale: locale.clone(),
                 path,
                 unit_id: unit.id.clone(),
             };
+            if !file.strings[&key].should_translate {
+                report.skipped.push(XliffDiagnostic {
+                    code: "not_translatable".into(),
+                    unit_id: unit.id.clone(),
+                    message: "catalog key has shouldTranslate=false".into(),
+                    destination: Some(destination),
+                });
+                continue;
+            }
+            if source_match == SourceMatch::OtherRegion && unit.source.is_none() {
+                reject(
+                    &mut report,
+                    "source_language_mismatch",
+                    &unit.id,
+                    "source-language names another region, so every unit needs a source text to compare".into(),
+                    Some(destination),
+                );
+                continue;
+            }
             if unit.source.is_none()
                 && (!matches!(destination.path.last(), Some(LeafStep::Plural(_)))
                     || file.strings[&key]
@@ -130,17 +154,8 @@ pub fn plan_import(
                 );
                 continue;
             }
-            if !file.strings[&key].should_translate {
-                reject(
-                    &mut report,
-                    "not_translatable",
-                    &unit.id,
-                    "catalog key has shouldTranslate=false".into(),
-                    Some(destination),
-                );
-                continue;
-            }
-            if unit.target.is_none() {
+            // A source from another region is trusted only as a whole.
+            if unit.target.is_none() && source_match == SourceMatch::Same {
                 report.missing_targets += 1;
                 continue;
             }
@@ -152,6 +167,10 @@ pub fn plan_import(
                     message,
                     Some(destination),
                 );
+                continue;
+            }
+            if unit.target.is_none() {
+                report.missing_targets += 1;
                 continue;
             }
             let state = match state(unit) {
@@ -247,6 +266,7 @@ pub fn plan_import(
             report,
         });
     }
+    apple_parents::connect_substitutions(&mut candidate, &works);
     for work in &works {
         if let Err(message) = apple_mutation::validate_candidate(&candidate, work) {
             reject(
@@ -309,13 +329,33 @@ pub(super) fn state(unit: &XliffUnit) -> Result<TranslationState, String> {
         Some(other) => return Err(format!("unsupported XLIFF target state '{other}'")),
     };
     match unit.state_qualifier.as_deref() {
-        None | Some("exact-match" | "fuzzy-match") => Ok(state),
         Some("leveraged-mt") if state == TranslationState::Translated => {
             Ok(TranslationState::MachineTranslated)
         }
-        Some(other) => Err(format!(
-            "unsupported target state/qualifier combination '{other}'"
-        )),
+        // A rejected text is not finished, whatever its state says.
+        Some(
+            "rejected-grammar" | "rejected-inaccurate" | "rejected-length" | "rejected-spelling",
+        ) if state == TranslationState::Translated => Ok(TranslationState::NeedsReview),
+        // The rest only says where the text came from, as `x-` extensions do.
+        None
+        | Some(
+            "exact-match"
+            | "fuzzy-match"
+            | "id-match"
+            | "leveraged-glossary"
+            | "leveraged-inherited"
+            | "leveraged-mt"
+            | "leveraged-repository"
+            | "leveraged-tm"
+            | "mt-suggestion"
+            | "rejected-grammar"
+            | "rejected-inaccurate"
+            | "rejected-length"
+            | "rejected-spelling"
+            | "tm-suggestion",
+        ) => Ok(state),
+        Some(extension) if extension.starts_with("x-") => Ok(state),
+        Some(other) => Err(format!("unsupported target state-qualifier '{other}'")),
     }
 }
 fn validate_format(

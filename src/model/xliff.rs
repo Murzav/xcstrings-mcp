@@ -48,6 +48,8 @@ pub struct XliffImportReport {
     pub accepted: usize,
     pub accepted_destinations: Vec<XliffDestination>,
     pub rejected: Vec<XliffDiagnostic>,
+    /// Units left out on purpose; unlike `rejected` they do not stop the import.
+    pub skipped: Vec<XliffDiagnostic>,
     pub skipped_scopes: Vec<String>,
     pub missing_targets: usize,
     pub locale: String,
