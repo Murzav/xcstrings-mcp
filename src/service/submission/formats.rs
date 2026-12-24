@@ -24,7 +24,36 @@ pub(crate) fn check_references(
             code: "substitution_reference_mismatch",
             message,
         });
+    } else if let Err(message) = same_arguments(source, target, value) {
+        comparison.errors.push(FormatComparisonIssue {
+            code: "substitution_argument_mismatch",
+            message,
+        });
     }
+}
+
+/// A name shared with the source must format the same argument; otherwise two
+/// arguments of one type trade places without any specifier mismatch.
+fn same_arguments(
+    source: Option<&Localization>,
+    target: Option<&Localization>,
+    value: &str,
+) -> Result<(), String> {
+    let position =
+        |root: Option<&Localization>, name: &str| root?.substitutions.as_ref()?.get(name)?.arg_num;
+    for reference in substitution_references(value)? {
+        if let (Some(expected), Some(actual)) = (
+            position(source, &reference.name),
+            position(target, &reference.name),
+        ) && expected != actual
+        {
+            return Err(format!(
+                "substitution '{}' uses argument {actual}, but the source uses argument {expected}",
+                reference.name
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn metadata<'a>(
