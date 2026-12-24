@@ -9,6 +9,7 @@ use tokio::sync::Mutex;
 
 use crate::error::XcStringsError;
 use crate::io::FileStore;
+use crate::model::xliff::XliffSkippedKey;
 use crate::tools::parse::CachedFile;
 use crate::tools::{FileCache, mcp_log};
 use crate::workflow_operation::CatalogSnapshot;
@@ -43,6 +44,8 @@ struct ExportResult {
     locale: String,
     exported_count: usize,
     source_versions: BTreeMap<String, String>,
+    /// Keys left out of the file because they have no lossless XLIFF form.
+    skipped: Vec<XliffSkippedKey>,
 }
 
 /// Export every supported Apple translation leaf with its exact variation identity.
@@ -92,6 +95,7 @@ pub(crate) async fn handle_export_xliff(
         locale: params.locale,
         exported_count: count,
         source_versions: prepared.source_versions,
+        skipped: prepared.skipped,
     };
     Ok(serde_json::to_value(result)?)
 }

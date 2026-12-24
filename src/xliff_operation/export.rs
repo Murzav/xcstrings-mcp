@@ -1,6 +1,7 @@
 use crate::{
     error::XcStringsError,
     io::FileStore,
+    model::xliff::XliffSkippedKey,
     service::{workflow, xliff},
     workflow_operation::CatalogSnapshot,
 };
@@ -15,6 +16,8 @@ pub struct PreparedExport {
     pub xml: String,
     pub exported_count: usize,
     pub source_versions: BTreeMap<String, String>,
+    /// Keys missing from `xml` because they have no lossless XLIFF form.
+    pub skipped: Vec<XliffSkippedKey>,
 }
 pub fn prepare_export(
     snapshot: &CatalogSnapshot,
@@ -27,13 +30,10 @@ pub fn prepare_export(
         &snapshot.catalog,
         &snapshot.workflow,
     )?;
-    let (xml, exported_count, keys) = xliff::export_xliff_with_keys(
-        &view.effective_catalog,
-        locale,
-        original,
-        untranslated_only,
-    )?;
-    let source_versions = keys
+    let export =
+        xliff::export_supported(&view.effective_catalog, locale, original, untranslated_only)?;
+    let source_versions = export
+        .keys
         .into_iter()
         .map(|key| {
             let version = view.keys[&key].source_version.clone();
@@ -41,9 +41,10 @@ pub fn prepare_export(
         })
         .collect();
     Ok(PreparedExport {
-        xml,
-        exported_count,
+        xml: export.xml,
+        exported_count: export.unit_count,
         source_versions,
+        skipped: export.skipped,
     })
 }
 #[derive(Debug, Serialize)]

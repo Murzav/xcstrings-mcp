@@ -17,8 +17,9 @@ mod apple_import;
 mod apple_locale;
 mod apple_mutation;
 mod apple_parents;
+mod apple_source;
 mod apple_substitutions;
-pub use apple_export::{export_xliff, export_xliff_with_keys};
+pub use apple_export::{export_supported, export_xliff, export_xliff_with_keys};
 pub use apple_import::plan_import;
 
 /// Parse a validated XLIFF 1.2 document while retaining file scope, target presence,

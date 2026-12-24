@@ -1,7 +1,7 @@
 use super::{
-    apple_export, apple_id,
+    apple_id,
     apple_locale::{self, SourceMatch},
-    apple_mutation, apple_parents,
+    apple_mutation, apple_parents, apple_source,
     apple_substitutions::{self, Metadata},
 };
 use crate::{
@@ -383,7 +383,7 @@ fn validate_format(
         .and_then(|l| l.get(&work.destination.locale));
     let reference_text = |path: &[LeafStep]| {
         let leaf =
-            |root| apple_export::source_leaf(root, path).map(|(_, unit)| unit.value.as_str());
+            |root| apple_source::source_leaf(root, path).map(|(_, unit)| unit.value.as_str());
         match substitution {
             // Only the target has this substitution, so its current text is
             // the one to keep the arguments of.
@@ -465,7 +465,7 @@ fn validate_source(
         .localizations
         .as_ref()
         .and_then(|locales| locales.get(&file.source_language));
-    let resolved = source.and_then(|root| apple_export::source_leaf(root, &destination.path));
+    let resolved = source.and_then(|root| apple_source::source_leaf(root, &destination.path));
     if resolved.is_none()
         && destination
             .path
@@ -476,8 +476,7 @@ fn validate_source(
         // workflow operation separately requires the captured source version.
         return Ok(());
     }
-    let expected = apple_export::source_text(source, &destination.key, &destination.path)
-        .map_err(|error| error.to_string())?;
+    let expected = apple_source::source_text(source, &destination.key, &destination.path)?;
     let actual = match (source, resolved) {
         (Some(root), Some((path, _))) => apple_substitutions::export_text(incoming, root, &path)?,
         _ => incoming.to_owned(),
