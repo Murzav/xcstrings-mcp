@@ -9,6 +9,7 @@ pub struct StringsEntry {
     pub comment: Option<String>,
 }
 
+#[derive(Debug)]
 pub struct DiscoveredStringsFile {
     pub path: PathBuf,
     pub locale: String,
@@ -16,6 +17,7 @@ pub struct DiscoveredStringsFile {
     pub file_type: StringsFileType,
 }
 
+#[derive(Debug)]
 pub enum StringsFileType {
     Strings,
     Stringsdict,

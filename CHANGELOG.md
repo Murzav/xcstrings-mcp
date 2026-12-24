@@ -6,6 +6,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Added
+- `migrate --table NAME` (CLI) and `table` (`import_strings`) migrate one table of a directory, e.g. `InfoPlist`. ([#36](https://github.com/Murzav/xcstrings-mcp/issues/36))
+
+### Changed
+- **BREAKING:** migrating a directory that holds several tables without choosing one is now refused, and the error lists the tables. Previously all of them ended up in one catalog, where `InfoPlist` keys no longer localized anything. Explicitly listed files may still span tables; the report warns about it. ([#36](https://github.com/Murzav/xcstrings-mcp/issues/36))
+- **BREAKING:** `total_keys`, `plural_keys` and `locales_imported[].keys_count` in the migration report, and the CLI line `Migrated N keys`, count only the keys the run added; `plural_keys` also counts plurals that only a translation has. `total_keys` used to be the size of the whole output catalog. ([#38](https://github.com/Murzav/xcstrings-mcp/issues/38))
+- **BREAKING:** migrating into an existing catalog with a different source language is refused; it used to add keys without a source text and report the requested language.
+
+### Fixed
+- `.stringsdict` entries that mix plural variables with other arguments keep their meaning after migration. Strings such as `%@ has %#@songs@`, or variables declared in a different order than they are used, read the wrong argument at runtime and could crash the app; `%#@songs@ in %@` also failed string symbol generation. Catalogs migrated with an earlier version keep the old values: delete such keys and migrate them again. ([#37](https://github.com/Murzav/xcstrings-mcp/issues/37))
+- Plurals whose forms do not show the number as declared (`One song` / `Many songs`, `%02d songs`, `%d songs, %.1f MB`) no longer produce a catalog that Xcode refuses to compile, and all locales of a plural get the same structure.
+- `.stringsdict` files in UTF-16 can be migrated, as `.strings` already could.
+- A plural format key that is exactly `%#@` no longer crashes the migration.
+- Merging into an existing catalog no longer warns about adding keys that it skips. ([#38](https://github.com/Murzav/xcstrings-mcp/issues/38))
+
 ### Security
 - Dependency updates (rmcp 3.17, tokio 1.55, serde_json 1.0.157) clear RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659 reported by `cargo deny`.
 

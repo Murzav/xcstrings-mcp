@@ -279,7 +279,9 @@ discover_files({"directory":"."})                        // finds .xcstrings AND
 → submit_translations({"translations":[{"key":"button.save","locale":"uk","expected_source_version":"<copy source_version captured with this input>","value":"Зберегти"}]})
 ```
 
-Supports UTF-8 and UTF-16, merge into existing `.xcstrings`.
+Supports UTF-8 and UTF-16, merge into existing `.xcstrings`. Counters in the result cover only keys the run added.
+
+One catalog holds one table. If `directory` has several (`Localizable`, `InfoPlist`, ...), the import is refused and lists them: run once per table with `"table":"InfoPlist"` and a matching `output_path` (CLI: `--table`).
 
 Migrated keys default to `"extractionState": "migrated"`. Xcode string symbol generation (`STRING_CATALOG_GENERATE_SYMBOLS`) only covers `manual` keys, so if the project uses generated symbols, import with `"extraction_state":"manual"` (CLI: `migrate --extraction-state manual`):
 
@@ -294,7 +296,7 @@ Migrated keys default to `"extractionState": "migrated"`. Xcode string symbol ge
 
 - Only keys created by the run get the state; keys already in the output keep theirs. To switch an already-migrated catalog, delete the output and its `<catalog>.xcstrings-mcp.json` sidecar if one exists, then migrate again and run `sync_source_changes`. A leftover sidecar keeps the old tracking, so re-imported translations come back `translated` and skip review. Do this before translating: it discards everything changed since the first migration, including later translations, review approvals, authored context, comments and `generatesSymbol` flags.
 - Xcode never marks `manual` keys stale and won't adopt them as automatically extracted.
-- Symbol generation can then fail the build for keys that collide after camel-casing (`Cancel`/`cancel`), Swift-reserved keys (`self`, `Type`), and `.stringsdict` substitutions followed by a non-positional specifier like `%#@songs@ in %@` (see #37). Set `"generatesSymbol": false` on those keys, and run `mkdir -p <dir> && xcrun xcstringstool generate-symbols <catalog> -o <dir> -l swift` after migrating to check.
+- Symbol generation can then fail the build for keys that collide after camel-casing (`Cancel`/`cancel`) and Swift-reserved keys (`self`, `Type`). Set `"generatesSymbol": false` on those keys, and run `mkdir -p <dir> && xcrun xcstringstool generate-symbols <catalog> -o <dir> -l swift` after migrating to check.
 
 ### Export for external translators (XLIFF)
 

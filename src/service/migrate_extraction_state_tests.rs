@@ -297,13 +297,11 @@ fn manual_state_in_merge_mode_applies_only_to_keys_created_by_the_run() {
             existing["legal.footer"].clone(),
         ]
     );
-    // Pins current merge-mode behaviour, which predates #33: the per-locale
-    // "— adding" warning is emitted before the merge step, so it also fires
-    // for 'legal.footer', which the merge then skips (tracked in #38).
+    // 'legal.footer' is also missing from the source locale, but the output
+    // already holds it, so nothing is added and nothing says so (#38).
     assert_eq!(
         result.warnings,
         vec![
-            "key 'legal.footer' found in locale 'de' but not in source — adding",
             "key 'tracks_count' found in locale 'de' but not in source — adding",
             "3 keys already exist in output, skipped",
         ]

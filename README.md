@@ -337,12 +337,19 @@ import_strings(directory: "./Resources", source_language: "en", output_path: "./
 import_strings(directory: "./Resources", source_language: "en", output_path: "./Localizable.xcstrings")
 ```
 
+A catalog holds one table, so a directory with several (`Localizable`, `InfoPlist`, storyboard names, ...) is refused until you pick one. Run once per table:
+```
+import_strings(directory: "./Resources", table: "Localizable", source_language: "en", output_path: "./Localizable.xcstrings")
+import_strings(directory: "./Resources", table: "InfoPlist", source_language: "en", output_path: "./InfoPlist.xcstrings")
+```
+The CLI option is `--table`. Every table needs its source-language file: the source text of a storyboard table lives in `Base.lproj`, which is not read, so such a table is refused. Files listed explicitly (`file_paths`, `--files`) may still span tables; the report then warns that they were combined.
+
 If your project uses `.stringsdict` plurals, pull plural keys explicitly after import:
 ```
 import_strings → get_plurals → get_untranslated → submit_translations
 ```
 
-Migration handles UTF-8 and UTF-16, single- and multi-variable plural rules with positional specifiers, developer comments, unquoted keys, and merging into an existing `.xcstrings`.
+Migration handles UTF-8 and UTF-16, single- and multi-variable plural rules with positional specifiers, developer comments, unquoted keys, and merging into an existing `.xcstrings`. Keys the output already holds are skipped, and `total_keys`, `plural_keys` and `keys_count` count only what the run added. In `.stringsdict` entries that mix plural variables with other specifiers, arguments get explicit positions (`%#@songs@ in %@` becomes `%#@songs@ in %2$@`), so formatting stays the same and symbol generation accepts them.
 
 Migrated keys get `"extractionState": "migrated"`. Xcode string symbol generation (`STRING_CATALOG_GENERATE_SYMBOLS`) only covers `manual` keys, so pass `extraction_state: "manual"` (CLI: `--extraction-state manual`) if you use generated symbols:
 ```
@@ -351,7 +358,7 @@ import_strings(directory: "./Resources", source_language: "en", output_path: "./
 
 - Only keys created by that run get the state; keys already in the output keep theirs. To switch an already-migrated catalog, delete the output and its `<catalog>.xcstrings-mcp.json` sidecar if one exists, then migrate again and run `sync_source_changes`. A leftover sidecar keeps the old tracking, so re-imported translations come back `translated` and skip review. Do this before translating: it discards everything changed since the first migration, including later translations, review approvals, authored context, comments and `generatesSymbol` flags.
 - Xcode never marks `manual` keys stale and won't adopt them as automatically extracted.
-- Symbol generation can then fail the build for keys that collide after camel-casing (`"Cancel"` / `"cancel"`), Swift-reserved keys (`"self"`, `"Type"`), and `.stringsdict` substitutions followed by a non-positional specifier such as `"%#@songs@ in %@"` ([#37](https://github.com/Murzav/xcstrings-mcp/issues/37)). Set `"generatesSymbol": false` on those keys. Run `mkdir -p <dir> && xcrun xcstringstool generate-symbols <catalog> -o <dir> -l swift` after migrating to check.
+- Symbol generation can then fail the build for keys that collide after camel-casing (`"Cancel"` / `"cancel"`) and Swift-reserved keys (`"self"`, `"Type"`). Set `"generatesSymbol": false` on those keys. Run `mkdir -p <dir> && xcrun xcstringstool generate-symbols <catalog> -o <dir> -l swift` after migrating to check.
 
 ### Starting from scratch
 
@@ -388,7 +395,7 @@ xcstrings-mcp export --locale de -o out.xliff
 | `remove-locale <locale>` | Remove a locale |
 | `export` | Export supported Apple leaves to XLIFF 1.2; `--all` includes complete translations |
 | `import` | Atomically import one XLIFF 1.2 scope; `--original` selects an exact file original |
-| `migrate` | Migrate legacy .strings/.stringsdict; `--extraction-state manual` marks created keys for Xcode string symbol generation |
+| `migrate` | Migrate legacy .strings/.stringsdict; `--table` picks one table of a directory; `--extraction-state manual` marks created keys for Xcode string symbol generation |
 | `merge` | Three-way semantic catalog merge; dry-run by default, apply with exact fingerprints and resolutions |
 | `completions <shell>` | Generate shell completions |
 

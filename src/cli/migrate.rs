@@ -4,13 +4,11 @@ use std::process::ExitCode;
 use xcstrings_mcp::error::XcStringsError;
 use xcstrings_mcp::io::FileStore;
 use xcstrings_mcp::io::fs::FsFileStore;
-use xcstrings_mcp::model::xcstrings::{MigrationExtractionState, OrderedMap};
-use xcstrings_mcp::service::migrate::{self, ParsedLocaleData};
+use xcstrings_mcp::model::xcstrings::MigrationExtractionState;
+use xcstrings_mcp::service::migrate::{self, FileSelection, parse_sources, select_tables};
 use xcstrings_mcp::service::strings_parser::{
-    DiscoveredStringsFile, StringsFileType, decode_strings_content, discover_strings_files,
-    extract_locale_from_path, parse_strings,
+    DiscoveredStringsFile, StringsFileType, discover_strings_files, extract_locale_from_path,
 };
-use xcstrings_mcp::service::stringsdict_parser::parse_stringsdict;
 use xcstrings_mcp::service::{formatter, parser};
 
 use super::common::{EXIT_OK, handle_error};
@@ -33,38 +31,35 @@ impl From<ExtractionStateArg> for MigrationExtractionState {
     }
 }
 
-pub fn run(
-    source_language: String,
-    output: PathBuf,
-    directory: Option<PathBuf>,
-    files: Vec<PathBuf>,
-    dry_run: bool,
-    extraction_state: ExtractionStateArg,
-    json: bool,
-) -> ExitCode {
-    match execute(
-        source_language,
-        output,
-        directory,
-        files,
-        dry_run,
-        extraction_state.into(),
-        json,
-    ) {
+pub struct MigrateOptions {
+    pub source_language: String,
+    pub output: PathBuf,
+    pub directory: Option<PathBuf>,
+    pub files: Vec<PathBuf>,
+    pub table: Option<String>,
+    pub dry_run: bool,
+    pub extraction_state: ExtractionStateArg,
+}
+
+pub fn run(options: MigrateOptions, json: bool) -> ExitCode {
+    match execute(options, json) {
         Ok(code) => code,
         Err(err) => handle_error(err),
     }
 }
 
-fn execute(
-    source_language: String,
-    output: PathBuf,
-    directory: Option<PathBuf>,
-    files: Vec<PathBuf>,
-    dry_run: bool,
-    extraction_state: MigrationExtractionState,
-    json: bool,
-) -> Result<ExitCode, XcStringsError> {
+fn execute(options: MigrateOptions, json: bool) -> Result<ExitCode, XcStringsError> {
+    let MigrateOptions {
+        source_language,
+        output,
+        directory,
+        files,
+        table,
+        dry_run,
+        extraction_state,
+    } = options;
+    let extraction_state = MigrationExtractionState::from(extraction_state);
+
     // 1. Validate args
     let has_dir = directory.is_some();
     let has_files = !files.is_empty();
@@ -122,41 +117,19 @@ fn execute(
         ));
     }
 
+    let selection = if has_dir {
+        FileSelection::Scanned
+    } else {
+        FileSelection::Explicit
+    };
+    let selected = select_tables(discovered, table.as_deref(), selection)?;
+    let discovered = selected.files;
+
     // 3. Read and parse each file
     let store = FsFileStore::new();
-    let mut locale_data: OrderedMap<String, ParsedLocaleData> = OrderedMap::new();
-    let mut parse_warnings: Vec<String> = Vec::new();
-
-    for file_info in &discovered {
-        let raw = store.read_bytes(&file_info.path)?;
-        let entry = locale_data
-            .entry(file_info.locale.clone())
-            .or_insert_with(|| ParsedLocaleData {
-                strings: Vec::new(),
-                stringsdict: Vec::new(),
-            });
-
-        match file_info.file_type {
-            StringsFileType::Strings => {
-                let content = decode_strings_content(&raw)?;
-                let parsed = parse_strings(&content)?;
-                entry.strings.extend(parsed);
-            }
-            StringsFileType::Stringsdict => {
-                let content = String::from_utf8(raw)
-                    .map_err(|e| XcStringsError::StringsdictParse(format!("invalid UTF-8: {e}")))?;
-                let parsed = parse_stringsdict(&content)?;
-                if !parsed.skipped_keys.is_empty() {
-                    parse_warnings.push(format!(
-                        "{} keys skipped (unsupported rule types): {}",
-                        parsed.skipped_keys.len(),
-                        parsed.skipped_keys.join(", ")
-                    ));
-                }
-                entry.stringsdict.extend(parsed.entries);
-            }
-        }
-    }
+    let sources = parse_sources(&discovered, |path| store.read_bytes(path))?;
+    let mut parse_warnings: Vec<String> = selected.warning.into_iter().collect();
+    parse_warnings.extend(sources.warnings);
 
     // 4. Handle existing file (merge mode)
     let existing = if store.exists(&output) {
@@ -169,7 +142,7 @@ fn execute(
     // 5. Build xcstrings
     let result = migrate::build_xcstrings_from_legacy_with_state(
         &source_language,
-        &locale_data,
+        &sources.locales,
         existing,
         extraction_state,
     )?;

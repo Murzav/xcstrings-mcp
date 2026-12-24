@@ -323,7 +323,7 @@ impl XcStringsMcpServer {
     /// Import legacy .strings and .stringsdict files into .xcstrings format.
     #[tool(
         name = "import_strings",
-        description = "Import legacy .strings and .stringsdict files into .xcstrings format. Provide file paths directly or a directory to scan for .lproj folders. Handles UTF-8 and UTF-16 encodings, plural rules, and comments. Creates new .xcstrings or merges into existing. Use dry_run=true to preview."
+        description = "Import legacy .strings and .stringsdict files into .xcstrings format. Provide file paths directly or a directory to scan for .lproj folders; a directory with several tables (Localizable, InfoPlist, ...) needs `table`, one run per catalog. Handles UTF-8 and UTF-16 encodings, plural rules, and comments. Creates new .xcstrings or merges into existing; total_keys, plural_keys and keys_count cover only the keys this run adds. Use dry_run=true to preview."
     )]
     async fn import_strings(
         &self,

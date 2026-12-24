@@ -1,17 +1,24 @@
-#[cfg(test)]
-use std::collections::BTreeMap;
+use std::collections::HashSet;
 
 use serde::Serialize;
 
 use crate::error::XcStringsError;
 use crate::model::xcstrings::{
-    Localization, MigrationExtractionState, OrderedMap, PluralVariation, StringEntry, StringUnit,
-    Substitution, TranslationState, Variations, XcStringsFile,
+    Localization, MigrationExtractionState, OrderedMap, StringEntry, StringUnit, TranslationState,
+    XcStringsFile,
 };
 use crate::service::strings_parser::StringsEntry;
 use crate::service::stringsdict_parser::StringsdictEntry;
 
+mod sources;
+mod stringsdict;
+mod tables;
+
+pub use sources::{ParsedSources, parse_sources};
+pub use tables::{FileSelection, SelectedTables, select_tables};
+
 /// A parsed file ready for conversion, grouped by locale.
+#[derive(Debug)]
 pub struct ParsedLocaleData {
     pub strings: Vec<StringsEntry>,
     pub stringsdict: Vec<StringsdictEntry>,
@@ -20,8 +27,10 @@ pub struct ParsedLocaleData {
 #[derive(Debug, Serialize)]
 pub struct MigrateResult {
     pub file: XcStringsFile,
+    /// Keys this run created. Keys `existing` already held are not counted.
     pub total_keys: usize,
     pub locales_imported: Vec<LocaleImportStats>,
+    /// Created keys with a plural rule in at least one locale.
     pub plural_keys: usize,
     pub warnings: Vec<String>,
 }
@@ -29,110 +38,8 @@ pub struct MigrateResult {
 #[derive(Debug, Serialize)]
 pub struct LocaleImportStats {
     pub locale: String,
+    /// Created keys this locale has a value for.
     pub keys_count: usize,
-}
-
-/// Check if a stringsdict format key is a simple single-variable plural
-/// (exactly `%#@VARNAME@` with no surrounding text).
-pub(crate) fn is_simple_plural(format_key: &str) -> bool {
-    let trimmed = format_key.trim();
-    if !trimmed.starts_with("%#@") || !trimmed.ends_with('@') {
-        return false;
-    }
-    let inner = &trimmed[3..trimmed.len() - 1];
-    !inner.is_empty() && !inner.contains('@') && !inner.contains('%')
-}
-
-/// Replace format specifiers like %lld, %d, %@, %f with %arg in plural values.
-/// Handles both non-positional (`%lld`) and positional (`%1$lld`) forms.
-pub(crate) fn replace_specifier_with_arg(value: &str, format_specifier: &str) -> String {
-    let mut result = value.to_string();
-    // Replace positional form first: %1$lld, %2$lld, etc.
-    for n in 1..=9 {
-        let positional = format!("%{n}${format_specifier}");
-        result = result.replace(&positional, "%arg");
-    }
-    // Then replace non-positional form: %lld
-    let plain = format!("%{format_specifier}");
-    result.replace(&plain, "%arg")
-}
-
-/// Build substitutions map for complex plurals.
-fn build_substitutions(entry: &StringsdictEntry) -> OrderedMap<String, Substitution> {
-    let mut subs = OrderedMap::new();
-    for (idx, (var_name, var)) in entry.variables.iter().enumerate() {
-        let plural = var
-            .forms
-            .iter()
-            .map(|(form, value)| {
-                (
-                    form.clone(),
-                    Localization::with_unit(StringUnit::new(
-                        TranslationState::Translated,
-                        replace_specifier_with_arg(value, &var.format_specifier),
-                    )),
-                )
-            })
-            .collect();
-        subs.insert(
-            var_name.clone(),
-            Substitution {
-                arg_num: u32::try_from(idx + 1).ok(),
-                format_specifier: Some(var.format_specifier.clone()),
-                variations: Some(Variations {
-                    plural: Some(plural),
-                    ..Default::default()
-                }),
-                ..Default::default()
-            },
-        );
-    }
-    subs
-}
-
-/// Build a Localization from a stringsdict entry for the source locale.
-fn build_stringsdict_localization(entry: &StringsdictEntry) -> Localization {
-    if is_simple_plural(&entry.format_key)
-        && entry.variables.len() == 1
-        && let Some(var) = entry.variables.values().next()
-    {
-        let mut plural = OrderedMap::new();
-        for (form, value) in &var.forms {
-            plural.insert(
-                form.clone(),
-                PluralVariation {
-                    string_unit: Some(StringUnit {
-                        state: TranslationState::Translated,
-                        value: value.clone(),
-                        ..Default::default()
-                    }),
-                    ..Default::default()
-                },
-            );
-        }
-        Localization {
-            string_unit: None,
-            variations: Some(Variations {
-                plural: Some(plural),
-                device: None,
-                ..Default::default()
-            }),
-            substitutions: None,
-            ..Default::default()
-        }
-    } else {
-        // Complex plural: stringUnit + substitutions
-        Localization {
-            string_unit: Some(StringUnit {
-                state: TranslationState::Translated,
-                value: entry.format_key.clone(),
-                ..Default::default()
-            }),
-            variations: None,
-            substitutions: Some(build_substitutions(entry)),
-            ..Default::default()
-        }
-    }
 }
 
 /// Build XcStringsFile from pre-parsed legacy locale data.
@@ -172,15 +79,60 @@ pub fn build_xcstrings_from_legacy_with_state(
     // Step 4: Validate source_language exists in locale_data
     if !locale_data.contains_key(source_language) {
         return Err(XcStringsError::InvalidFormat(format!(
-            "source language '{}' not found in imported files (available: {})",
+            "source language '{}' not found in imported files (available: {}); the source text \
+             must come from a file of the same table",
             source_language,
             locale_data.keys().cloned().collect::<Vec<_>>().join(", ")
         )));
     }
 
+    if let Some(file) = &existing
+        && file.source_language != source_language
+    {
+        return Err(XcStringsError::InvalidFormat(format!(
+            "output catalog has source language '{}', not '{source_language}'",
+            file.source_language
+        )));
+    }
+
+    // Keys the output already holds are never written, so they must not reach the
+    // counters or the warnings either: drop them before anything is built.
+    let mut skipped: HashSet<&str> = HashSet::new();
+    let mut created_plurals: HashSet<&str> = HashSet::new();
+    let mut substituted: HashSet<&str> = HashSet::new();
+    let mut created: OrderedMap<&str, CreatedEntries<'_>> =
+        OrderedMap::with_capacity(locale_data.len());
+    for (locale, data) in locale_data {
+        let is_new = |key: &str| {
+            existing
+                .as_ref()
+                .is_none_or(|file| !file.strings.contains_key(key))
+        };
+        let mut entries = CreatedEntries::default();
+        for entry in &data.strings {
+            if is_new(&entry.key) {
+                entries.strings.push(entry);
+            } else {
+                skipped.insert(&entry.key);
+            }
+        }
+        for entry in &data.stringsdict {
+            if is_new(&entry.key) {
+                entries.stringsdict.push(entry);
+                created_plurals.insert(&entry.key);
+                if !stringsdict::fits_plain_variations(entry) {
+                    substituted.insert(&entry.key);
+                }
+            } else {
+                skipped.insert(&entry.key);
+            }
+        }
+        created.insert(locale, entries);
+    }
+
     // Step 5: Build XcStringsFile from source locale first
     let mut strings: OrderedMap<String, StringEntry> = OrderedMap::new();
-    let source_data = &locale_data[source_language];
+    let source_data = &created[source_language];
 
     // Process source .strings entries
     for entry in &source_data.strings {
@@ -223,15 +175,22 @@ pub fn build_xcstrings_from_legacy_with_state(
     }
 
     // Process source .stringsdict entries (override .strings for same key)
-    let mut plural_keys: usize = 0;
+    let plain_keys: HashSet<&str> = source_data
+        .strings
+        .iter()
+        .map(|entry| entry.key.as_str())
+        .collect();
+    let mut plural_entries: HashSet<&str> = HashSet::new();
     for entry in &source_data.stringsdict {
         let mut localizations = OrderedMap::new();
         localizations.insert(
             source_language.to_owned(),
-            build_stringsdict_localization(entry),
+            convert_plural(entry, source_language, &substituted, &mut warnings)?,
         );
 
-        if strings.contains_key(&entry.key) {
+        if !plural_entries.insert(&entry.key) {
+            warnings.push(format!("duplicate key '{}': last value wins", entry.key));
+        } else if plain_keys.contains(entry.key.as_str()) {
             warnings.push(format!(
                 "key '{}': .stringsdict overrides .strings",
                 entry.key
@@ -248,21 +207,22 @@ pub fn build_xcstrings_from_legacy_with_state(
                 ..Default::default()
             },
         );
-        plural_keys += 1;
     }
 
     // Step 6: Add non-source locale translations
     let mut locales_imported = Vec::new();
-    for (locale, data) in locale_data {
+    for (&locale, data) in &created {
+        locales_imported.push(LocaleImportStats {
+            locale: locale.to_owned(),
+            keys_count: data.distinct_keys(),
+        });
         if locale == source_language {
-            locales_imported.push(LocaleImportStats {
-                locale: locale.clone(),
-                keys_count: data.strings.len() + data.stringsdict.len(),
-            });
             continue;
         }
-
-        let mut keys_count = 0;
+        warnings.extend(
+            data.duplicate_keys()
+                .map(|key| format!("duplicate key '{key}' in locale '{locale}': last value wins")),
+        );
 
         // .strings translations
         for entry in &data.strings {
@@ -311,7 +271,7 @@ pub fn build_xcstrings_from_legacy_with_state(
                 TranslationState::Translated
             };
             localizations.insert(
-                locale.clone(),
+                locale.to_owned(),
                 Localization {
                     string_unit: Some(StringUnit {
                         state,
@@ -323,7 +283,6 @@ pub fn build_xcstrings_from_legacy_with_state(
                     ..Default::default()
                 },
             );
-            keys_count += 1;
         }
 
         // .stringsdict translations
@@ -365,55 +324,91 @@ pub fn build_xcstrings_from_legacy_with_state(
             let localizations = string_entry
                 .localizations
                 .get_or_insert_with(OrderedMap::new);
-            localizations.insert(locale.clone(), build_stringsdict_localization(entry));
-            keys_count += 1;
+            localizations.insert(
+                locale.to_owned(),
+                convert_plural(entry, locale, &substituted, &mut warnings)?,
+            );
         }
-
-        locales_imported.push(LocaleImportStats {
-            locale: locale.clone(),
-            keys_count,
-        });
     }
 
-    let new_file = XcStringsFile {
-        source_language: source_language.to_owned(),
-        strings,
-        version: "1.0".to_owned(),
-        ..Default::default()
-    };
+    if !skipped.is_empty() {
+        warnings.push(format!(
+            "{} keys already exist in output, skipped",
+            skipped.len()
+        ));
+    }
 
-    // Step 7: Merge mode: if existing is Some, add only new keys
-    let xcstrings_file = if let Some(mut existing_file) = existing {
-        let mut skipped_count = 0;
-
-        for (key, entry) in &new_file.strings {
-            if existing_file.strings.contains_key(key) {
-                skipped_count += 1;
-            } else {
-                existing_file.strings.insert(key.clone(), entry.clone());
-            }
+    // Step 7: Merge mode: `strings` holds only keys `existing` does not have
+    let total_keys = strings.len();
+    let file = match existing {
+        Some(mut file) => {
+            file.strings.extend(strings);
+            file
         }
-
-        if skipped_count > 0 {
-            warnings.push(format!(
-                "{skipped_count} keys already exist in output, skipped"
-            ));
-        }
-
-        existing_file
-    } else {
-        new_file
+        None => XcStringsFile {
+            source_language: source_language.to_owned(),
+            strings,
+            version: "1.0".to_owned(),
+            ..Default::default()
+        },
     };
-
-    let total_keys = xcstrings_file.strings.len();
 
     Ok(MigrateResult {
-        file: xcstrings_file,
+        file,
         total_keys,
         locales_imported,
-        plural_keys,
+        plural_keys: created_plurals.len(),
         warnings,
     })
+}
+
+/// One locale's entries for keys this run creates.
+#[derive(Default)]
+struct CreatedEntries<'a> {
+    strings: Vec<&'a StringsEntry>,
+    stringsdict: Vec<&'a StringsdictEntry>,
+}
+
+impl CreatedEntries<'_> {
+    fn distinct_keys(&self) -> usize {
+        let strings = self.strings.iter().map(|entry| entry.key.as_str());
+        let plurals = self.stringsdict.iter().map(|entry| entry.key.as_str());
+        strings.chain(plurals).collect::<HashSet<_>>().len()
+    }
+
+    /// Keys given twice in files of the same kind. A key in both kinds is normal:
+    /// the `.stringsdict` entry is the plural form of the `.strings` one.
+    fn duplicate_keys(&self) -> impl Iterator<Item = &str> {
+        let mut plain = HashSet::new();
+        let mut plural = HashSet::new();
+        let strings = self.strings.iter().map(|entry| entry.key.as_str());
+        let plurals = self.stringsdict.iter().map(|entry| entry.key.as_str());
+        strings
+            .filter(move |key| !plain.insert(*key))
+            .chain(plurals.filter(move |key| !plural.insert(*key)))
+    }
+}
+
+fn convert_plural(
+    entry: &StringsdictEntry,
+    locale: &str,
+    substituted: &HashSet<&str>,
+    warnings: &mut Vec<String>,
+) -> Result<Localization, XcStringsError> {
+    let converted = stringsdict::convert_entry(entry, !substituted.contains(entry.key.as_str()))?;
+    for variable in &converted.undefined_variables {
+        warnings.push(format!(
+            "key '{}' in locale '{locale}' refers to '{variable}', which is not a plural rule",
+            entry.key
+        ));
+    }
+    for variable in &converted.unused_variables {
+        warnings.push(format!(
+            "key '{}' in locale '{locale}' never uses plural variable '{variable}', left out",
+            entry.key
+        ));
+    }
+    Ok(converted.localization)
 }
 
 #[cfg(test)]
@@ -422,111 +417,11 @@ mod extraction_state_tests;
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+
     use super::*;
     use crate::service::stringsdict_parser::PluralVariable;
     use indexmap::IndexMap;
-
-    #[test]
-    fn test_is_simple_plural_basic() {
-        assert!(is_simple_plural("%#@items@"));
-    }
-
-    #[test]
-    fn test_is_simple_plural_complex() {
-        assert!(!is_simple_plural("%1$#@photos@ in %2$#@albums@"));
-    }
-
-    #[test]
-    fn test_is_simple_plural_edge_cases() {
-        assert!(!is_simple_plural(""));
-        assert!(!is_simple_plural("%#@@"));
-        assert!(!is_simple_plural("%#@a@b"));
-        assert!(!is_simple_plural("%#@items"));
-        assert!(!is_simple_plural("items@"));
-    }
-
-    #[test]
-    fn test_replace_specifier_basic() {
-        assert_eq!(
-            replace_specifier_with_arg("%lld items", "lld"),
-            "%arg items"
-        );
-    }
-
-    #[test]
-    fn test_replace_specifier_at_sign() {
-        assert_eq!(replace_specifier_with_arg("%@ things", "@"), "%arg things");
-    }
-
-    #[test]
-    fn test_replace_specifier_positional() {
-        assert_eq!(
-            replace_specifier_with_arg("%1$lld photos in %2$lld albums", "lld"),
-            "%arg photos in %arg albums"
-        );
-    }
-
-    #[test]
-    fn test_build_substitutions_single_var() {
-        let mut forms = BTreeMap::new();
-        forms.insert("one".to_string(), "%lld item".to_string());
-        forms.insert("other".to_string(), "%lld items".to_string());
-
-        let mut variables = IndexMap::new();
-        variables.insert(
-            "items".to_string(),
-            PluralVariable {
-                format_specifier: "lld".to_string(),
-                forms,
-            },
-        );
-
-        let entry = StringsdictEntry {
-            key: "items_count".to_string(),
-            format_key: "%#@items@".to_string(),
-            variables,
-        };
-
-        let subs = build_substitutions(&entry);
-        assert_eq!(subs.len(), 1);
-
-        let items_sub = serde_json::to_value(&subs["items"]).unwrap();
-        assert_eq!(items_sub["argNum"], 1);
-        assert_eq!(items_sub["formatSpecifier"], "lld");
-        assert!(items_sub["variations"]["plural"]["one"].is_object());
-        assert_eq!(
-            items_sub["variations"]["plural"]["one"]["stringUnit"]["value"],
-            "%arg item"
-        );
-        assert_eq!(
-            items_sub["variations"]["plural"]["other"]["stringUnit"]["value"],
-            "%arg items"
-        );
-    }
-
-    #[test]
-    fn replace_specifier_with_arg_plain() {
-        assert_eq!(
-            replace_specifier_with_arg("%lld items", "lld"),
-            "%arg items"
-        );
-    }
-
-    #[test]
-    fn replace_specifier_with_arg_positional() {
-        assert_eq!(
-            replace_specifier_with_arg("%1$lld photo in %2$lld albums", "lld"),
-            "%arg photo in %arg albums"
-        );
-    }
-
-    #[test]
-    fn replace_specifier_with_arg_mixed() {
-        assert_eq!(
-            replace_specifier_with_arg("%1$d and %d items", "d"),
-            "%arg and %arg items"
-        );
-    }
 
     #[test]
     fn source_language_not_in_locale_data_errors() {
@@ -808,45 +703,6 @@ mod tests {
             result.warnings.iter().any(|w| w.contains("skipped")),
             "should warn about skipped existing keys"
         );
-    }
-
-    #[test]
-    fn complex_plural_uses_substitutions() {
-        let mut forms = BTreeMap::new();
-        forms.insert("one".to_string(), "%lld photo".to_string());
-        forms.insert("other".to_string(), "%lld photos".to_string());
-
-        let mut album_forms = BTreeMap::new();
-        album_forms.insert("one".to_string(), "%lld album".to_string());
-        album_forms.insert("other".to_string(), "%lld albums".to_string());
-
-        let mut variables = IndexMap::new();
-        variables.insert(
-            "photos".to_string(),
-            PluralVariable {
-                format_specifier: "lld".to_string(),
-                forms,
-            },
-        );
-        variables.insert(
-            "albums".to_string(),
-            PluralVariable {
-                format_specifier: "lld".to_string(),
-                forms: album_forms,
-            },
-        );
-
-        let entry = StringsdictEntry {
-            key: "photos_in_albums".to_string(),
-            format_key: "%1$#@photos@ in %2$#@albums@".to_string(),
-            variables,
-        };
-
-        let loc = build_stringsdict_localization(&entry);
-        // Complex plural should use substitutions, not variations
-        assert!(loc.substitutions.is_some());
-        assert!(loc.variations.is_none());
-        assert!(loc.string_unit.is_some());
     }
 
     #[test]
