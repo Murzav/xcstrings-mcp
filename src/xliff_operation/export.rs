@@ -55,8 +55,9 @@ pub struct ExportWriteReport {
     pub source_versions_written: bool,
     pub phase_error: Option<String>,
 }
-/// Persist the captured version map first, then XML. If XML cannot be written,
-/// put a previous map back; otherwise report the committed map accurately.
+/// Write the XLIFF first, then its version map. Import refuses a new XLIFF beside
+/// an older or missing map, while an old XLIFF beside a fresh map would pass
+/// outdated translations as current. So an interruption at any point is safe.
 pub fn save_export_bundle(
     store: &dyn FileStore,
     snapshot: &CatalogSnapshot,
@@ -82,33 +83,22 @@ pub fn save_export_bundle(
         "{}\n",
         serde_json::to_string_pretty(&prepared.source_versions)?
     );
-    // A fresh map beside an old XLIFF would certify outdated translations.
     store.check_writable_size(&xml_path, &prepared.xml)?;
-    store.write_if_matches(&versions_path, versions_expected.as_deref(), &map)?;
+    store.check_writable_size(&versions_path, &map)?;
+    store.write_if_matches(&xml_path, xml_expected.as_deref(), &prepared.xml)?;
     let mut report = ExportWriteReport {
         output_path: output.display().to_string(),
         source_versions_path: requested.display().to_string(),
-        xml_written: false,
-        source_versions_written: true,
+        xml_written: true,
+        source_versions_written: false,
         phase_error: None,
     };
-    match store.write_if_matches(&xml_path, xml_expected.as_deref(), &prepared.xml) {
-        Ok(()) => report.xml_written = true,
+    match store.write_if_matches(&versions_path, versions_expected.as_deref(), &map) {
+        Ok(()) => report.source_versions_written = true,
         Err(error) => {
-            let restored = versions_expected
-                .as_deref()
-                .and_then(|previous| std::str::from_utf8(previous).ok())
-                .is_some_and(|previous| {
-                    store
-                        .write_if_matches(&versions_path, Some(map.as_bytes()), previous)
-                        .is_ok()
-                });
-            report.source_versions_written = !restored;
-            report.phase_error = Some(if restored {
-                format!("nothing was changed, XML output was not written: {error}")
-            } else {
-                format!("source-version map committed, but XML output was not written: {error}")
-            });
+            report.phase_error = Some(format!(
+                "XLIFF written, but its source-version map was not; export again before importing: {error}"
+            ));
         }
     }
     Ok(report)

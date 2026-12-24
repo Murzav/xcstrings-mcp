@@ -2,14 +2,15 @@
 //! an old XLIFF would let outdated translations pass as current.
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
+use assert_cmd::Command;
 use tempfile::TempDir;
 use xcstrings_mcp::XcStringsError;
 use xcstrings_mcp::io::fs::FsFileStore;
 use xcstrings_mcp::workflow_operation::CatalogSnapshot;
-use xcstrings_mcp::xliff_operation::export::{
-    ExportWriteReport, prepare_export, save_export_bundle,
+use xcstrings_mcp::xliff_operation::{
+    ExportWriteReport, ImportOptions, execute_import, prepare_export, save_export_bundle,
 };
 
 const CATALOG: &str = r#"{"sourceLanguage":"en","strings":{"save":{"localizations":{"en":{"stringUnit":{"state":"translated","value":"Save"}}}}},"version":"1.0"}"#;
@@ -80,20 +81,102 @@ fn oversized_xliff_leaves_both_files_unchanged() {
 }
 
 #[test]
-fn xliff_that_cannot_be_replaced_keeps_its_own_version_map() {
+fn xliff_that_cannot_be_replaced_leaves_the_map_unchanged() {
     let bundle = Bundle::new();
-    fs::set_permissions(&bundle.xml, fs::Permissions::from_mode(0o444)).unwrap();
+    make_read_only(&bundle.xml);
+
+    let error = bundle.export(u64::MAX).unwrap_err();
+
+    assert!(
+        error.to_string().starts_with("file is read-only"),
+        "{error}"
+    );
+    assert_eq!(bundle.contents(), [OLD_XML, OLD_MAP]);
+}
+
+#[test]
+fn xliff_that_cannot_be_replaced_does_not_gain_a_first_map() {
+    let bundle = Bundle::new();
+    fs::remove_file(&bundle.map).unwrap();
+    make_read_only(&bundle.xml);
+
+    bundle.export(u64::MAX).unwrap_err();
+
+    assert_eq!(fs::read_to_string(&bundle.xml).unwrap(), OLD_XML);
+    assert!(!bundle.map.exists());
+}
+
+/// The one mixed state left: a new XLIFF beside the previous map.
+#[test]
+fn map_that_cannot_be_replaced_makes_import_refuse_the_bundle() {
+    let bundle = Bundle::new();
+    bundle.export(u64::MAX).unwrap();
+    let [_, previous_map] = bundle.contents();
+    let changed = CATALOG.replace("\"Save\"", "\"Save as\"");
+    assert_ne!(changed, CATALOG);
+    fs::write(&bundle.catalog, &changed).unwrap();
+    make_read_only(&bundle.map);
 
     let report = bundle.export(u64::MAX).unwrap();
 
     assert_eq!(
         (report.xml_written, report.source_versions_written),
-        (false, false)
+        (true, false)
     );
     let reason = report.phase_error.unwrap();
     assert!(
-        reason.starts_with("nothing was changed, XML output was not written: file is read-only"),
+        reason.starts_with(
+            "XLIFF written, but its source-version map was not; export again before importing: \
+             file is read-only"
+        ),
         "{reason}"
     );
-    assert_eq!(bundle.contents(), [OLD_XML, OLD_MAP]);
+    let [xml, map] = bundle.contents();
+    assert!(xml.contains("<source>Save as</source>"), "{xml}");
+    assert_eq!(map, previous_map);
+
+    let translated = xml.replace("</source>", "</source><target>Sichern unter</target>");
+    let versions = serde_json::from_str(&map).unwrap();
+    let options = ImportOptions {
+        original: None,
+        dry_run: false,
+        expected_source_versions: &versions,
+    };
+    let glossary = bundle.catalog.with_file_name("glossary.json");
+    let store = FsFileStore::new();
+    let outcome = execute_import(&store, &bundle.catalog, &translated, options, &glossary).unwrap();
+
+    let codes: Vec<_> = outcome
+        .result
+        .report
+        .rejected
+        .iter()
+        .map(|r| &r.code)
+        .collect();
+    assert_eq!(codes, ["source_version_mismatch"]);
+    assert_eq!(fs::read_to_string(&bundle.catalog).unwrap(), changed);
+}
+
+#[test]
+fn cli_reports_a_map_that_was_not_written_as_a_failure() {
+    let bundle = Bundle::new();
+    make_read_only(&bundle.map);
+
+    let output = Command::new(assert_cmd::cargo::cargo_bin!("xcstrings-mcp"))
+        .args(["export", "--locale", "de", "--output"])
+        .args([&bundle.xml, &bundle.catalog])
+        .output()
+        .unwrap();
+
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(
+        stderr.starts_with("XLIFF written, but its source-version map was not;"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("Captured source versions"), "{stderr}");
+}
+
+fn make_read_only(path: &Path) {
+    fs::set_permissions(path, fs::Permissions::from_mode(0o444)).unwrap();
 }

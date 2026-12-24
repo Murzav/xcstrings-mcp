@@ -76,7 +76,7 @@ fn execute(
         &output_path,
         source_versions_output.as_deref(),
     )?;
-    let code = if !writes.xml_written {
+    let code = if writes.phase_error.is_some() {
         EXIT_ERROR
     } else if prepared.skipped.is_empty() {
         EXIT_OK
@@ -100,8 +100,8 @@ fn execute(
             eprintln!("{error}");
         } else {
             eprintln!("Exported {count} translation leaves to {output_display}");
+            eprintln!("Captured source versions: {}", writes.source_versions_path);
         }
-        eprintln!("Captured source versions: {}", writes.source_versions_path);
         for skipped in &prepared.skipped {
             eprintln!("  skipped key {:?}: {}", skipped.key, skipped.message);
         }
