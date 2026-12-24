@@ -1,7 +1,10 @@
 use super::{assessment, submission};
-use crate::model::specifier::{FormatComparison, compare_formats, compare_substitution_fragment};
+use crate::model::specifier::{
+    FormatComparison, FormatComparisonIssue, compare_formats, compare_substitution_fragment,
+    extract_specifiers,
+};
 use crate::model::translation::{CompletedTranslation, RejectedTranslation, ValidationIssue};
-use crate::model::xcstrings::{XcStringsFile, paths::LeafStep};
+use crate::model::xcstrings::{Localization, XcStringsFile, paths::LeafStep};
 
 #[derive(Debug, Default)]
 pub struct TranslationValidationReport {
@@ -76,60 +79,91 @@ pub(crate) fn validate_translation_formats(
             if value.is_empty() {
                 continue;
             }
-            let source_value = source
-                .and_then(|node| assessment::source_unit(node, &destination.path))
-                .or_else(|| {
-                    target.and_then(|node| assessment::source_unit(node, &destination.path))
-                })
-                .map_or(request.key.as_str(), |unit| unit.value.as_str());
-            let mut comparison = FormatComparison::default();
-            submission::formats::check_references(
-                &mut comparison,
-                source,
-                target,
-                &destination.path,
-                source_value,
-                &value,
-            );
-            if comparison.errors.is_empty() {
-                comparison = if destination
-                    .path
-                    .iter()
-                    .any(|step| matches!(step, LeafStep::Substitution(_)))
-                {
-                    compare_substitution_fragment(source_value, &value)
-                } else {
-                    let expanded = submission::formats::expand_references(
-                        source,
-                        target,
-                        &destination.path,
-                        source_value,
-                    )
-                    .and_then(|expanded_source| {
-                        submission::formats::expand_references(
-                            target,
-                            source,
-                            &destination.path,
-                            &value,
-                        )
-                        .map(|expanded_target| (expanded_source, expanded_target))
-                    });
-                    match expanded {
-                        Ok((source, target)) => compare_formats(&source, &target),
-                        Err(message) => FormatComparison {
-                            errors: vec![crate::model::specifier::FormatComparisonIssue {
-                                code: "substitution_reference_mismatch",
-                                message,
-                            }],
-                            ..Default::default()
-                        },
-                    }
-                };
-            }
+            let comparison =
+                compare_with_source(source, target, &request.key, &destination.path, &value);
             append_comparison(&mut report, request, &destination.path, comparison);
         }
     }
     report
+}
+
+/// A translation without a single source counterpart is acceptable when it takes
+/// the same arguments as at least one of the source texts it stands in for.
+fn compare_with_source(
+    source: Option<&Localization>,
+    target: Option<&Localization>,
+    key: &str,
+    path: &[LeafStep],
+    value: &str,
+) -> FormatComparison {
+    let mut texts: Vec<&str> = source
+        .map(|node| assessment::source_candidates(node, path))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|unit| unit.value.as_str())
+        .collect();
+    if texts.is_empty() {
+        // A key that takes arguments is itself the source text. Fragments and
+        // symbolic keys have no source to compare with, only the current target.
+        let fragment = path
+            .iter()
+            .any(|step| matches!(step, LeafStep::Substitution(_)));
+        let current = (fragment || extract_specifiers(key).is_empty())
+            .then(|| target.and_then(|node| assessment::source_unit(node, path)))
+            .flatten();
+        texts.push(current.map_or(key, |unit| unit.value.as_str()));
+    }
+    let mut rejected = None;
+    for text in texts {
+        let comparison = compare_text(source, target, path, text, value);
+        if comparison.errors.is_empty() {
+            return comparison;
+        }
+        rejected.get_or_insert(comparison);
+    }
+    rejected.unwrap_or_default()
+}
+
+fn compare_text(
+    source: Option<&Localization>,
+    target: Option<&Localization>,
+    path: &[LeafStep],
+    source_text: &str,
+    value: &str,
+) -> FormatComparison {
+    let mut comparison = FormatComparison::default();
+    submission::formats::check_references(
+        &mut comparison,
+        source,
+        target,
+        path,
+        source_text,
+        value,
+    );
+    if !comparison.errors.is_empty() {
+        return comparison;
+    }
+    if path
+        .iter()
+        .any(|step| matches!(step, LeafStep::Substitution(_)))
+    {
+        return compare_substitution_fragment(source_text, value);
+    }
+    let expanded = submission::formats::expand_references(source, target, path, source_text)
+        .and_then(|expanded_source| {
+            submission::formats::expand_references(target, source, path, value)
+                .map(|expanded_target| (expanded_source, expanded_target))
+        });
+    match expanded {
+        Ok((source, target)) => compare_formats(&source, &target),
+        Err(message) => FormatComparison {
+            errors: vec![FormatComparisonIssue {
+                code: "substitution_reference_mismatch",
+                message,
+            }],
+            ..Default::default()
+        },
+    }
 }
 
 fn append_comparison(
