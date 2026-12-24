@@ -2,6 +2,9 @@ use std::path::{Path, PathBuf};
 
 use crate::error::XcStringsError;
 
+mod syntax;
+pub use syntax::parse_strings;
+
 #[derive(Debug)]
 pub struct StringsEntry {
     pub key: String,
@@ -85,256 +88,6 @@ fn decode_utf16(
         .map(|c| conv([c[0], c[1]]))
         .collect();
     String::from_utf16(&units).map_err(|e| parse_err(0, format!("invalid UTF-16: {e}")))
-}
-
-#[derive(Clone, Copy)]
-enum State {
-    Idle,
-    InBlockComment,
-    InLineComment,
-    InQuotedKey,
-    InUnquotedKey,
-    ExpectingEquals,
-    InQuotedValue,
-}
-
-/// Parse `.strings` file content into entries.
-pub fn parse_strings(content: &str) -> Result<Vec<StringsEntry>, XcStringsError> {
-    let mut entries = Vec::new();
-    let mut state = State::Idle;
-    let mut line: usize = 1;
-    let (mut key, mut value, mut comment_buf) = (String::new(), String::new(), String::new());
-    let mut pending_comment: Option<String> = None;
-    let mut escape = false;
-    let chars: Vec<char> = content.chars().collect();
-    let len = chars.len();
-    let mut i = 0;
-
-    while i < len {
-        let ch = chars[i];
-        if ch == '\n' {
-            line += 1;
-        }
-        match state {
-            State::Idle => {
-                if ch == '/' && i + 1 < len && chars[i + 1] == '*' {
-                    state = State::InBlockComment;
-                    comment_buf.clear();
-                    i += 2;
-                    continue;
-                }
-                if ch == '/' && i + 1 < len && chars[i + 1] == '/' {
-                    state = State::InLineComment;
-                    comment_buf.clear();
-                    i += 2;
-                    continue;
-                }
-                if ch == '"' {
-                    state = State::InQuotedKey;
-                    key.clear();
-                    escape = false;
-                    i += 1;
-                    continue;
-                }
-                if ch.is_alphanumeric() || ch == '_' {
-                    state = State::InUnquotedKey;
-                    key.clear();
-                    key.push(ch);
-                    i += 1;
-                    continue;
-                }
-                i += 1;
-            }
-            State::InBlockComment => {
-                if ch == '*' && i + 1 < len && chars[i + 1] == '/' {
-                    let trimmed = comment_buf.trim();
-                    pending_comment = if trimmed.is_empty() {
-                        None
-                    } else {
-                        Some(trimmed.to_owned())
-                    };
-                    state = State::Idle;
-                    i += 2;
-                    continue;
-                }
-                comment_buf.push(ch);
-                i += 1;
-            }
-            State::InLineComment => {
-                if ch == '\n' {
-                    let t = comment_buf.trim();
-                    pending_comment = if t.starts_with("MARK:") {
-                        None
-                    } else {
-                        Some(t.to_owned())
-                    };
-                    state = State::Idle;
-                    i += 1;
-                    continue;
-                }
-                comment_buf.push(ch);
-                i += 1;
-            }
-            State::InQuotedKey => {
-                if escape {
-                    push_esc(ch, &mut key, &mut i, &chars, line)?;
-                    escape = false;
-                    continue;
-                }
-                if ch == '\\' {
-                    escape = true;
-                    i += 1;
-                    continue;
-                }
-                if ch == '"' {
-                    state = State::ExpectingEquals;
-                    i += 1;
-                    continue;
-                }
-                key.push(ch);
-                i += 1;
-            }
-            State::InUnquotedKey => {
-                if ch.is_alphanumeric() || ch == '_' || ch == '.' || ch == '-' {
-                    key.push(ch);
-                    i += 1;
-                    continue;
-                }
-                state = State::ExpectingEquals;
-            }
-            State::ExpectingEquals => {
-                if ch.is_whitespace() {
-                    i += 1;
-                    continue;
-                }
-                if ch == '=' {
-                    i += 1;
-                    while i < len && chars[i].is_whitespace() {
-                        if chars[i] == '\n' {
-                            line += 1;
-                        }
-                        i += 1;
-                    }
-                    if i >= len || chars[i] != '"' {
-                        return Err(parse_err(line, "expected '\"' after '='"));
-                    }
-                    state = State::InQuotedValue;
-                    value.clear();
-                    escape = false;
-                    i += 1;
-                    continue;
-                }
-                return Err(parse_err(
-                    line,
-                    format!("expected '=' after key, found '{ch}'"),
-                ));
-            }
-            State::InQuotedValue => {
-                if escape {
-                    push_esc(ch, &mut value, &mut i, &chars, line)?;
-                    escape = false;
-                    continue;
-                }
-                if ch == '\\' {
-                    escape = true;
-                    i += 1;
-                    continue;
-                }
-                if ch == '"' {
-                    i += 1;
-                    while i < len && chars[i].is_whitespace() {
-                        if chars[i] == '\n' {
-                            line += 1;
-                        }
-                        i += 1;
-                    }
-                    if i >= len || chars[i] != ';' {
-                        return Err(parse_err(line, "missing ';' after value"));
-                    }
-                    entries.push(StringsEntry {
-                        key: key.clone(),
-                        value: value.clone(),
-                        comment: pending_comment.take(),
-                    });
-                    state = State::Idle;
-                    i += 1;
-                    continue;
-                }
-                value.push(ch);
-                i += 1;
-            }
-        }
-    }
-    if matches!(state, State::InLineComment) { /* trailing comment — ok */
-    } else if !matches!(state, State::Idle) {
-        return Err(parse_err(line, "unexpected end of input"));
-    }
-    Ok(entries)
-}
-
-fn push_esc(
-    ch: char,
-    buf: &mut String,
-    i: &mut usize,
-    chars: &[char],
-    line: usize,
-) -> Result<(), XcStringsError> {
-    match ch {
-        '"' => buf.push('"'),
-        '\\' => buf.push('\\'),
-        'n' => buf.push('\n'),
-        't' => buf.push('\t'),
-        'r' => buf.push('\r'),
-        'U' => {
-            *i += 1;
-            let code = hex4(chars, *i, line)?;
-            *i += 4;
-            if (0xD800..=0xDBFF).contains(&code) {
-                if *i + 1 < chars.len()
-                    && chars[*i] == '\\'
-                    && *i + 2 < chars.len()
-                    && chars[*i + 1] == 'U'
-                {
-                    let low = hex4(chars, *i + 2, line)?;
-                    if (0xDC00..=0xDFFF).contains(&low) {
-                        let cp = 0x10000 + ((code as u32 - 0xD800) << 10) + (low as u32 - 0xDC00);
-                        buf.push(char::from_u32(cp).ok_or_else(|| {
-                            parse_err(
-                                line,
-                                format!("invalid surrogate pair: U+{code:04X} U+{low:04X}"),
-                            )
-                        })?);
-                        *i += 6;
-                        return Ok(());
-                    }
-                }
-                return Err(parse_err(
-                    line,
-                    format!("high surrogate U+{code:04X} without low surrogate"),
-                ));
-            }
-            buf.push(
-                char::from_u32(code as u32)
-                    .ok_or_else(|| parse_err(line, format!("invalid unicode: U+{code:04X}")))?,
-            );
-            return Ok(());
-        }
-        _ => {
-            buf.push('\\');
-            buf.push(ch);
-        }
-    }
-    *i += 1;
-    Ok(())
-}
-
-fn hex4(chars: &[char], start: usize, line: usize) -> Result<u16, XcStringsError> {
-    if start + 4 > chars.len() {
-        return Err(parse_err(line, "incomplete \\U escape: need 4 hex digits"));
-    }
-    let h: String = chars[start..start + 4].iter().collect();
-    u16::from_str_radix(&h, 16)
-        .map_err(|_| parse_err(line, format!("invalid hex in \\U escape: {h}")))
 }
 
 /// Extract locale from `.lproj` parent directory in path.
@@ -618,15 +371,15 @@ mod tests {
     }
 
     #[test]
-    fn test_unknown_escape_passthrough() {
+    fn unknown_escape_drops_the_backslash() {
         let e = parse_strings(r#""key" = "hello\pworld";"#).unwrap();
-        assert_eq!(e[0].value, "hello\\pworld");
+        assert_eq!(e[0].value, "hellopworld");
     }
 
     #[test]
     fn escape_error_reports_correct_line() {
-        // Incomplete \U escape on line 3
-        let input = "\"a\" = \"ok\";\n\"b\" = \"ok\";\n\"c\" = \"\\U00G\";";
+        // \U escape without a hex digit on line 3
+        let input = "\"a\" = \"ok\";\n\"b\" = \"ok\";\n\"c\" = \"\\UG\";";
         let err = match parse_strings(input) {
             Err(e) => e,
             Ok(_) => panic!("expected error on invalid \\U escape"),
