@@ -149,6 +149,32 @@ fn duplicate_members_are_rejected_in_every_input() {
 }
 
 #[test]
+fn contradictory_source_from_an_input_is_reported_but_a_future_device_is_not() {
+    let source_errors = |node: Value| -> Vec<String> {
+        let base = entry(json!({"en": unit("Go")}));
+        merge(&base, &base, &entry(json!({"en": node})))
+            .report
+            .introduced_validation_issues
+            .into_iter()
+            .map(|issue| issue.message)
+            .collect()
+    };
+    let mut mixed = plural("Go", "Go all");
+    mixed["stringUnit"] = unit("Go")["stringUnit"].clone();
+
+    assert_eq!(
+        source_errors(mixed),
+        ["stringUnit and variations cannot coexist safely"]
+    );
+    assert_eq!(
+        source_errors(
+            json!({"variations": {"device": {"glasses": unit("Look"), "other": unit("Go")}}})
+        ),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
 fn swapped_substitution_arguments_block_the_merge() {
     let files_and_dirs = |text: &str, files: u32, dirs: u32| {
         let mut node = counted(text, files, "%arg f", "%arg ff");
