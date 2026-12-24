@@ -134,22 +134,57 @@ fn merge_node(
         return Ok(current.cloned());
     }
 
-    if base.is_some()
-        && current.is_some()
-        && incoming.is_some()
-        && kind != NodeKind::Atomic
-        && let (Some(base), Some(current), Some(incoming)) = (
+    let mut kind = kind;
+    if kind != NodeKind::Atomic
+        && let (Some(base_map), Some(current_map), Some(incoming_map)) = (
             base.and_then(Value::as_object),
             current.and_then(Value::as_object),
             incoming.and_then(Value::as_object),
         )
     {
-        return merge_object(base, current, incoming, kind, pointer, context).map(Some);
+        if !would_mix_shapes(base_map, current_map, incoming_map, kind) {
+            return merge_object(base_map, current_map, incoming_map, kind, pointer, context)
+                .map(Some);
+        }
+        kind = NodeKind::Atomic;
     }
 
     Ok(resolve_conflict(
         base, current, incoming, kind, pointer, context,
     ))
+}
+
+/// Some fields exclude each other: a node has one text or variations, and one
+/// variation axis. When the inputs disagree about which one, a field-by-field
+/// merge could keep both or neither, so the node has to be chosen as a whole.
+fn would_mix_shapes(
+    base: &Map<String, Value>,
+    current: &Map<String, Value>,
+    incoming: &Map<String, Value>,
+    kind: NodeKind,
+) -> bool {
+    let fields = match kind {
+        NodeKind::Localization => ["stringUnit", "variations"],
+        NodeKind::Variations => ["plural", "device"],
+        _ => return false,
+    };
+    let inputs = [base, current, incoming];
+    let shape = |node: &Map<String, Value>| fields.map(|field| node.contains_key(field));
+    let used = |field: &str| inputs.iter().any(|node| node.contains_key(field));
+    if inputs.iter().all(|node| shape(node) == shape(base)) || !fields.iter().all(|f| used(f)) {
+        return false;
+    }
+    let kept = fields.map(|field| {
+        let [base, current, incoming] = inputs.map(|node| node.get(field));
+        if current == incoming || incoming == base {
+            Some(current.is_some())
+        } else if current == base {
+            Some(incoming.is_some())
+        } else {
+            None
+        }
+    });
+    kept[0] == kept[1] || kept.contains(&None)
 }
 
 fn resolve_conflict(
