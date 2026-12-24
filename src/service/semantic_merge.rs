@@ -1,4 +1,5 @@
 mod engine;
+mod freshness;
 mod report;
 mod validation;
 
@@ -56,8 +57,10 @@ pub fn prepare_merge(
     let current_typed = parser::parse(strip_bom_text(current_bytes, "current")?)?;
     let (resolution_map, resolution_order) = resolution_map(&options.resolutions)?;
     let mut context = MergeContext::new(resolution_map, resolution_order);
-    let merged = merge_root(&base, &current, &incoming, &mut context)?;
+    let mut merged = merge_root(&base, &current, &incoming, &mut context)?;
     context.reject_unused_resolutions()?;
+    let invalidated_destinations =
+        freshness::invalidate_outdated(&base, &current, &incoming, &mut merged);
 
     let content = format_raw(&merged)?;
     let result_typed = parser::parse(&content)?;
@@ -95,6 +98,7 @@ pub fn prepare_merge(
         },
         expected_fingerprints: None,
         auto_applied: context.auto_applied,
+        invalidated_destinations,
         resolutions_applied: context.resolutions_applied,
         conflict_total,
         unresolved_conflict_total,
@@ -115,8 +119,13 @@ pub fn prepare_merge(
 
 pub(crate) fn parse_raw(bytes: &[u8], label: &str) -> Result<Value, XcStringsError> {
     let text = strip_bom_text(bytes, label)?;
-    serde_json::from_str(text)
-        .map_err(|error| XcStringsError::JsonParse(format!("{label}: {error}")))
+    // A plain Value would silently keep only the last of two equal keys.
+    parser::parse_unique_json(text).map_err(|error| match error {
+        XcStringsError::JsonParse(message) => {
+            XcStringsError::JsonParse(format!("{label}: {message}"))
+        }
+        other => other,
+    })
 }
 
 fn strip_bom_text<'a>(bytes: &'a [u8], label: &str) -> Result<&'a str, XcStringsError> {

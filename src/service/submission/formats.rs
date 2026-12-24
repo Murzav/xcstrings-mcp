@@ -34,6 +34,24 @@ where
             })
     }
 
+    /// A name shared with the source must format the same argument; otherwise two
+    /// arguments of one type trade places without any specifier mismatch.
+    fn traded_argument(&self) -> Result<Option<String>, String> {
+        for reference in substitution_references(self.target)? {
+            let name = &reference.name;
+            let expected = (self.source_metadata)(name).and_then(|metadata| metadata.arg_num);
+            let actual = (self.target_metadata)(name).and_then(|metadata| metadata.arg_num);
+            if let (Some(expected), Some(actual)) = (expected, actual)
+                && expected != actual
+            {
+                return Ok(Some(format!(
+                    "substitution '{name}' uses argument {actual}, but the source uses argument {expected}"
+                )));
+            }
+        }
+        Ok(None)
+    }
+
     fn compare_expanded(&self) -> Result<FormatComparison, String> {
         // `%arg` is the same argument on both sides even if a translation numbers
         // its substitutions differently; the parent string is what compares those.
@@ -45,6 +63,17 @@ where
                 _ => None,
             })
             .transpose()?;
+        if own.is_none()
+            && let Some(message) = self.traded_argument()?
+        {
+            return Ok(FormatComparison {
+                errors: vec![FormatComparisonIssue {
+                    code: "substitution_argument_mismatch",
+                    message,
+                }],
+                ..Default::default()
+            });
+        }
         let source = expand(self.source, own, &self.source_metadata)?;
         let target = expand(self.target, own, &self.target_metadata)?;
         let other = self

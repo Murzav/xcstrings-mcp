@@ -98,7 +98,7 @@ pub fn assess(
         report.leaves.push(TranslationLeaf {
             workflow: None,
             source_text: source
-                .and_then(|node| source_unit(node, &leaf.path))
+                .and_then(|node| source_candidates(node, &leaf.path).into_iter().next())
                 .map_or_else(|| key.to_string(), |unit| unit.value.clone()),
             path: leaf.path,
             value: unit.map(|u| u.value.clone()),
@@ -154,6 +154,44 @@ pub(crate) fn source_unit<'a>(node: &'a Localization, path: &[LeafStep]) -> Opti
             source_variation(sub.variations.as_ref()?, rest)
         }
     }
+}
+
+/// Source texts a target leaf may be compared with. Usually the one `source_unit`;
+/// a device or plural axis with neither a matching branch nor `other` has no
+/// single counterpart, so every text below that axis is returned.
+pub(crate) fn source_candidates<'a>(
+    node: &'a Localization,
+    path: &[LeafStep],
+) -> Vec<&'a StringUnit> {
+    if let Some(unit) = source_unit(node, path) {
+        return vec![unit];
+    }
+    let mut node = node;
+    for step in path {
+        let variations = node.variations.as_ref();
+        let branch = match step {
+            LeafStep::Device(category) => variations.and_then(|v| v.device.as_ref()).map(|axis| {
+                axis.get(category)
+                    .or_else(|| axis.get(&DeviceCategory::Other))
+            }),
+            LeafStep::Plural(category) => variations
+                .and_then(|v| v.plural.as_ref())
+                .map(|axis| axis.get(category).or_else(|| axis.get("other"))),
+            // A fragment is only comparable with the fragment of the same name.
+            LeafStep::Substitution(_) => return Vec::new(),
+        };
+        match branch {
+            Some(Some(child)) => node = child,
+            Some(None) => break,
+            None => {}
+        }
+    }
+    collect_leaves(node)
+        .leaves
+        .into_iter()
+        .filter(|leaf| leaf.substitutions.is_empty())
+        .map(|leaf| leaf.unit)
+        .collect()
 }
 
 fn source_variation<'a>(variations: &'a Variations, path: &[LeafStep]) -> Option<&'a StringUnit> {

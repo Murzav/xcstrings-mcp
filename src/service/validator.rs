@@ -1,5 +1,6 @@
+use super::submission::formats::{LeafCheck, other_form};
 use super::{assessment, submission};
-use crate::model::specifier::FormatComparison;
+use crate::model::specifier::{FormatComparison, extract_specifiers};
 use crate::model::translation::{CompletedTranslation, RejectedTranslation, ValidationIssue};
 use crate::model::xcstrings::{Localization, Substitution, XcStringsFile, paths::LeafStep};
 
@@ -53,9 +54,9 @@ pub fn validate_translations_detailed(
     report
 }
 
-pub(crate) fn validate_translation_formats<'a>(
-    file: &'a XcStringsFile,
-    request: &'a CompletedTranslation,
+pub(crate) fn validate_translation_formats(
+    file: &XcStringsFile,
+    request: &CompletedTranslation,
 ) -> TranslationValidationReport {
     let mut report = TranslationValidationReport::default();
     let (plans, _) = submission::prepare(file, std::slice::from_ref(request));
@@ -76,29 +77,72 @@ pub(crate) fn validate_translation_formats<'a>(
             if value.is_empty() {
                 continue;
             }
-            let source_text = |path: &[LeafStep]| {
-                source
-                    .and_then(|node| assessment::source_unit(node, path))
-                    .or_else(|| target.and_then(|node| assessment::source_unit(node, path)))
-                    .map_or(request.key.as_str(), |unit| unit.value.as_str())
-            };
-            let metadata = |primary: Option<&'a Localization>, fallback, name: &str| {
-                substitution(primary, name).or_else(|| substitution(fallback, name))
-            };
-            let comparison = submission::formats::LeafCheck {
-                path: &destination.path,
-                source: source_text(&destination.path),
-                source_other: submission::formats::other_form(&destination.path)
-                    .map(|path| source_text(&path)),
-                target: &value,
-                source_metadata: |name: &str| metadata(source, target, name),
-                target_metadata: |name: &str| metadata(target, source, name),
-            }
-            .compare();
+            let comparison =
+                compare_with_source(source, target, &request.key, &destination.path, &value);
             append_comparison(&mut report, request, &destination.path, comparison);
         }
     }
     report
+}
+
+/// A translation without a single source counterpart is acceptable when it takes
+/// the same arguments as at least one of the source texts it stands in for.
+fn compare_with_source<'a>(
+    source: Option<&'a Localization>,
+    target: Option<&'a Localization>,
+    key: &'a str,
+    path: &'a [LeafStep],
+    value: &'a str,
+) -> FormatComparison {
+    let other = other_form(path).map(|path| source_texts(source, target, key, &path)[0]);
+    let mut rejected = None;
+    for text in source_texts(source, target, key, path) {
+        let comparison = LeafCheck {
+            path,
+            source: text,
+            source_other: other,
+            target: value,
+            source_metadata: |name: &str| {
+                substitution(source, name).or_else(|| substitution(target, name))
+            },
+            target_metadata: |name: &str| {
+                substitution(target, name).or_else(|| substitution(source, name))
+            },
+        }
+        .compare();
+        if comparison.errors.is_empty() {
+            return comparison;
+        }
+        rejected.get_or_insert(comparison);
+    }
+    rejected.unwrap_or_default()
+}
+
+/// Every text a leaf may be compared with, never empty.
+fn source_texts<'a>(
+    source: Option<&'a Localization>,
+    target: Option<&'a Localization>,
+    key: &'a str,
+    path: &[LeafStep],
+) -> Vec<&'a str> {
+    let mut texts: Vec<_> = source
+        .map(|node| assessment::source_candidates(node, path))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|unit| unit.value.as_str())
+        .collect();
+    if texts.is_empty() {
+        // A key that takes arguments is itself the source text. Fragments and
+        // symbolic keys have no source to compare with, only the current target.
+        let fragment = path
+            .iter()
+            .any(|step| matches!(step, LeafStep::Substitution(_)));
+        let current = (fragment || extract_specifiers(key).is_empty())
+            .then(|| target.and_then(|node| assessment::source_unit(node, path)))
+            .flatten();
+        texts.push(current.map_or(key, |unit| unit.value.as_str()));
+    }
+    texts
 }
 
 fn substitution<'a>(root: Option<&'a Localization>, name: &str) -> Option<&'a Substitution> {

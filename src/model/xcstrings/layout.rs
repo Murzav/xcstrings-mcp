@@ -72,6 +72,17 @@ pub(super) fn default_true(fields: &mut Map<String, Value>, name: &str) -> Resul
     }
 }
 
+/// Key under which serde_json's `arbitrary_precision` hands a number to a visitor
+/// as its original text (`TOKEN` in serde_json's `number.rs`). serde_json's own
+/// `Value` recognizes the same key.
+const NUMBER_TOKEN: &str = "$serde_json::private::Number";
+
+fn number<E: serde::de::Error>(text: &str) -> Result<UniqueValue, E> {
+    text.parse()
+        .map(|number| UniqueValue(Value::Number(number)))
+        .map_err(E::custom)
+}
+
 /// Reject duplicate members at every physical level, including future metadata.
 /// The temporary Value is consumed while constructing the typed catalog.
 pub(crate) struct UniqueValue(pub Value);
@@ -92,6 +103,12 @@ impl<'de> Deserialize<'de> for UniqueValue {
             }
             fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<Self::Value, E> {
                 Ok(UniqueValue(v.into()))
+            }
+            fn visit_u128<E: serde::de::Error>(self, v: u128) -> Result<Self::Value, E> {
+                number(&v.to_string())
+            }
+            fn visit_i128<E: serde::de::Error>(self, v: i128) -> Result<Self::Value, E> {
+                number(&v.to_string())
             }
             fn visit_f64<E: serde::de::Error>(self, v: f64) -> Result<Self::Value, E> {
                 serde_json::Number::from_f64(v)
@@ -120,6 +137,9 @@ impl<'de> Deserialize<'de> for UniqueValue {
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
                 let mut values = Map::new();
                 while let Some(name) = map.next_key::<String>()? {
+                    if values.is_empty() && name == NUMBER_TOKEN {
+                        return number(&map.next_value::<String>()?);
+                    }
                     if values.contains_key(&name) {
                         return Err(serde::de::Error::custom(format!(
                             "duplicate JSON member '{name}'"
