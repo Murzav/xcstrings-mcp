@@ -35,6 +35,7 @@ use std::path::PathBuf;
 ///         | XcStringsError::InvalidBatchSize(_)
 ///         | XcStringsError::FileTooLarge { .. }
 ///         | XcStringsError::FileLocked { .. }
+///         | XcStringsError::ReadOnlyFile { .. }
 ///         | XcStringsError::ConditionalWriteUnsupported { .. }
 ///         | XcStringsError::ConditionalWriteConflict { .. }
 ///         | XcStringsError::MergeExpectedFingerprintsRequired
@@ -90,6 +91,9 @@ pub enum XcStringsError {
 
     #[error("file is locked by another process (likely Xcode): {path}")]
     FileLocked { path: PathBuf },
+
+    #[error("file is read-only and was not changed: {path}; make it writable and retry")]
+    ReadOnlyFile { path: PathBuf },
 
     #[error("conditional writes are unsupported by this file store: {path}")]
     ConditionalWriteUnsupported { path: PathBuf },
