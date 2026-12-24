@@ -49,24 +49,38 @@ pub(crate) struct ReferencedForms {
     pub texts: Vec<String>,
 }
 
-/// `other` is the source's `other` form when the leaf is another plural form.
+/// `other` is the source's `other` form when the leaf is another plural form, and
+/// `siblings` are all forms of the source's plural.
 pub(crate) fn compare_leaf_texts(
     source: &LeafText<'_>,
     other: Option<&LeafText<'_>>,
+    siblings: &[LeafText<'_>],
     target: &LeafText<'_>,
     scope: FormatScope,
 ) -> FormatComparison {
-    if let Some(other) = other
-        && reads_number_as_another_type(source, other, scope).is_some()
-    {
-        return compare_with_other(other, target, scope);
+    for sibling in siblings {
+        if let Some(number) = reads_number_as_another_type(source, sibling, scope) {
+            return compare_with_sibling(sibling, number, target, scope);
+        }
     }
     let mut comparison = compare_in_scope(&source.expanded, &target.expanded, scope);
+    if comparison.errors.is_empty()
+        && target.substitutions.is_empty()
+        && let Some(position) = argument_shown_only_by_forms(source, target, scope)
+    {
+        comparison.errors.push(FormatComparisonIssue {
+            code: "format_specifier_count_mismatch",
+            message: format!(
+                "format specifier count mismatch: translation is missing argument {position}, \
+                 which the source shows in its substitution"
+            ),
+        });
+    }
     if comparison.errors.is_empty() {
         return comparison;
     }
-    // A plain source may become a substitution whose forms show the other arguments.
-    if source.substitutions.is_empty()
+    // Where only one side has substitutions, their forms may show the other arguments.
+    if (source.substitutions.is_empty() || target.substitutions.is_empty())
         && scope == FormatScope::Parent
         && arguments_with_forms(source, scope)
             .is_some_and(|all| Some(all) == arguments_with_forms(target, scope))
@@ -137,36 +151,44 @@ fn plural_number(other: &LogicalFormat, scope: FormatScope) -> Option<(u32, Argu
 /// as an object. Returns the position of that number.
 fn reads_number_as_another_type(
     form: &LeafText<'_>,
-    other: &LeafText<'_>,
+    sibling: &LeafText<'_>,
     scope: FormatScope,
 ) -> Option<u32> {
+    // A plural form may skip arguments, which a complete string may not.
+    let scope = match scope {
+        FormatScope::Whole => FormatScope::Variation,
+        _ => scope,
+    };
     let form = logical(&form.expanded, scope)?;
-    let (number, kind) = plural_number(&logical(&other.expanded, scope)?, scope)?;
-    let read_as = form.arguments.get(&number)?;
-    (kind.is_number() && !read_as.is_number()).then_some(number)
+    let sibling = logical(&sibling.expanded, scope)?;
+    let mut numbers = sibling
+        .arguments
+        .iter()
+        .filter(|(_, kind)| kind.is_number());
+    numbers
+        .find(|(position, _)| {
+            form.arguments
+                .get(position)
+                .is_some_and(|read_as| !read_as.is_number())
+        })
+        .map(|(position, _)| *position)
 }
 
-/// The source form itself crashes, so a translation must follow the `other` form
-/// instead. It may leave out the number, but nothing else.
-fn compare_with_other(
-    other: &LeafText<'_>,
+/// The source form itself crashes, so a translation must follow the sibling form
+/// that shows the number. It may leave out that number, but nothing else.
+fn compare_with_sibling(
+    sibling: &LeafText<'_>,
+    number: u32,
     target: &LeafText<'_>,
     scope: FormatScope,
 ) -> FormatComparison {
-    let mut comparison = compare_in_scope(&other.expanded, &target.expanded, scope);
-    if let Some(number) = reads_number_as_another_type(target, other, scope) {
-        comparison.errors = vec![FormatComparisonIssue {
-            code: "plural_argument_conflict",
-            message: format!(
-                "argument {number} is a number in the 'other' form but not in this form, which \
-                 crashes the app; a form without the number must name positions, such as %2$@"
-            ),
-        }];
+    let mut comparison = compare_in_scope(&sibling.expanded, &target.expanded, scope);
+    if let Some(number) = reads_number_as_another_type(target, sibling, scope) {
+        comparison.errors = vec![number_conflict(number)];
     } else if let (Some(mut expected), Some(target)) = (
-        logical(&other.expanded, scope),
+        logical(&sibling.expanded, scope),
         logical(&target.expanded, scope),
-    ) && let Some((number, _)) = plural_number(&expected, scope)
-    {
+    ) {
         expected
             .occurrences
             .retain(|occurrence| occurrence.position != number);
@@ -175,6 +197,65 @@ fn compare_with_other(
         }
     }
     comparison
+}
+
+fn number_conflict(number: u32) -> FormatComparisonIssue {
+    FormatComparisonIssue {
+        code: "plural_argument_conflict",
+        message: format!(
+            "argument {number} is a number, but this form reads it as another type, which crashes \
+             the app; name the positions of the other arguments, such as %2$@"
+        ),
+    }
+}
+
+/// Check a substitution form on its own: it must format the number as declared,
+/// and take other arguments only from a source text that has no substitutions.
+pub(crate) fn substitution_form_issue(
+    form: &str,
+    (number, specifier): (u32, &str),
+    plain_source: Option<&str>,
+) -> Option<FormatComparisonIssue> {
+    let form = logical(form, FormatScope::Substitution(number))?.arguments;
+    let declared = logical(&format!("%{specifier}"), FormatScope::Whole)?;
+    if declared.arguments.get(&1)?.is_number()
+        && form.get(&number).is_some_and(|kind| !kind.is_number())
+    {
+        return Some(number_conflict(number));
+    }
+    // The parent text may mix numbered and unnumbered arguments, so read both alike.
+    let source = logical(plain_source?, FormatScope::Parent)?.arguments;
+    form.iter()
+        .filter(|(position, _)| **position != number)
+        .find_map(|(position, kind)| match source.get(position) {
+            Some(expected) if expected == kind => None,
+            Some(_) => Some(FormatComparisonIssue {
+                code: "format_specifier_type_mismatch",
+                message: format!(
+                    "format specifier type mismatch: argument {position} has an incompatible type"
+                ),
+            }),
+            None => Some(FormatComparisonIssue {
+                code: "format_specifier_count_mismatch",
+                message: format!(
+                    "format specifier count mismatch: the source has no argument {position}"
+                ),
+            }),
+        })
+}
+
+/// The first argument that a plain translation loses because the source shows it
+/// inside every form of a substitution instead of in its own text.
+fn argument_shown_only_by_forms(
+    source: &LeafText<'_>,
+    target: &LeafText<'_>,
+    scope: FormatScope,
+) -> Option<u32> {
+    let shown = logical(&target.expanded, scope)?.arguments;
+    arguments_with_forms(source, scope)?
+        .into_iter()
+        .map(|occurrence| occurrence.position)
+        .find(|position| !shown.contains_key(position))
 }
 
 /// All arguments a reader sees: those of the text itself and those that every form

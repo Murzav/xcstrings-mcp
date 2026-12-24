@@ -1,6 +1,6 @@
 use crate::model::specifier::{
     FormatComparison, FormatComparisonIssue, FormatScope, LeafText, ReferencedForms,
-    compare_formats, compare_leaf_texts, substitution_placeholder_ranges,
+    compare_leaf_texts, substitution_form_issue, substitution_placeholder_ranges,
 };
 use crate::model::xcstrings::{
     Localization, Substitution, Variations, paths::LeafStep, references::substitution_references,
@@ -12,6 +12,10 @@ pub(crate) struct LeafCheck<'a, S, T> {
     pub source: &'a str,
     /// The source's `other` form next to a leaf of another plural category.
     pub source_other: Option<&'a str>,
+    /// All forms of the source's plural.
+    pub source_forms: Vec<&'a str>,
+    /// The whole source text around a substitution form.
+    pub source_root: Option<&'a str>,
     pub target: &'a str,
     /// Each side has its own metadata: names and argument numbers may differ.
     pub source_metadata: S,
@@ -76,6 +80,22 @@ where
         }
         let source = expand(self.source, own, &self.source_metadata)?;
         let target = expand(self.target, own, &self.target_metadata)?;
+        if let Some(own) = own {
+            let root = self.source_root.filter(|root| {
+                substitution_references(root).is_ok_and(|references| references.is_empty())
+            });
+            if let Some(issue) = substitution_form_issue(&target.expanded, own, root) {
+                return Ok(FormatComparison {
+                    errors: vec![issue],
+                    ..Default::default()
+                });
+            }
+        }
+        let siblings = self
+            .source_forms
+            .iter()
+            .map(|text| expand(text, own, &self.source_metadata))
+            .collect::<Result<Vec<_>, _>>()?;
         let other = self
             .source_other
             .map(|text| expand(text, own, &self.source_metadata))
@@ -87,11 +107,17 @@ where
         {
             FormatScope::Parent
         } else if self.path.is_empty() {
-            return Ok(compare_formats(self.source, self.target));
+            FormatScope::Whole
         } else {
             FormatScope::Variation
         };
-        Ok(compare_leaf_texts(&source, other.as_ref(), &target, scope))
+        Ok(compare_leaf_texts(
+            &source,
+            other.as_ref(),
+            &siblings,
+            &target,
+            scope,
+        ))
     }
 }
 
@@ -116,6 +142,26 @@ pub(crate) fn other_form(path: &[LeafStep]) -> Option<Vec<LeafStep>> {
         other.push(LeafStep::Plural("other".into()));
         other
     })
+}
+
+/// The paths of all forms of the plural that the leaf belongs to, or that stand
+/// in its place where only the source is a plural.
+pub(crate) fn plural_forms(path: &[LeafStep]) -> Vec<Vec<LeafStep>> {
+    let parent = match path.split_last() {
+        Some((LeafStep::Plural(_), parent)) => parent,
+        _ => path,
+    };
+    ["zero", "one", "two", "few", "many", "other"]
+        .map(|category| [parent, &[LeafStep::Plural(category.into())]].concat())
+        .to_vec()
+}
+
+/// The path of the text that references the substitution a leaf is a form of.
+pub(crate) fn substitution_parent(path: &[LeafStep]) -> Option<&[LeafStep]> {
+    let index = path
+        .iter()
+        .position(|step| matches!(step, LeafStep::Substitution(_)))?;
+    Some(&path[..index])
 }
 
 fn number<'a>(

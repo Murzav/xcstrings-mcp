@@ -7,11 +7,12 @@ use super::{
 use crate::{
     error::XcStringsError,
     model::{
+        specifier::extract_specifiers,
         translation::ValidationIssue,
         xcstrings::{TranslationState, XcStringsFile, paths::LeafStep},
         xliff::*,
     },
-    service::submission::formats::{LeafCheck, other_form},
+    service::submission::formats::{LeafCheck, other_form, plural_forms, substitution_parent},
 };
 use std::collections::HashSet;
 
@@ -382,6 +383,7 @@ fn validate_format(
         .as_ref()
         .and_then(|l| l.get(&work.destination.locale));
     let reference_text = |path: &[LeafStep]| {
+        let substitution = substitution_parent(path);
         let leaf =
             |root| apple_source::source_leaf(root, path).map(|(_, unit)| unit.value.as_str());
         match substitution {
@@ -424,6 +426,13 @@ fn validate_format(
         path,
         source: reference_text(path),
         source_other: other_form(path).map(|path| reference_text(&path)),
+        source_forms: plural_forms(path)
+            .iter()
+            .map(|path| reference_text(path))
+            .collect(),
+        source_root: substitution_parent(path)
+            .filter(|_| source.is_some() || !extract_specifiers(&work.destination.key).is_empty())
+            .map(reference_text),
         target: &target,
         // Each side has its own argument definitions; target metadata must not
         // shadow the source's.

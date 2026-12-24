@@ -10,7 +10,9 @@ mod leaf;
 mod placeholders;
 pub use comparison::compare_formats;
 pub use comparison::{FormatArgumentRole, ObservedFormatArgument, observed_format_arguments};
-pub(crate) use leaf::{FormatScope, LeafText, ReferencedForms, compare_leaf_texts};
+pub(crate) use leaf::{
+    FormatScope, LeafText, ReferencedForms, compare_leaf_texts, substitution_form_issue,
+};
 pub use placeholders::substitution_placeholder_ranges;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

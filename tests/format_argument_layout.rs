@@ -65,8 +65,8 @@ fn form_that_reads_the_number_as_another_type_is_an_error() {
         errors(&file),
         [(
             "plural_argument_conflict".to_owned(),
-            "argument 1 is a number in the 'other' form but not in this form, which crashes the \
-             app; a form without the number must name positions, such as %2$@ \
+            "argument 1 is a number, but this form reads it as another type, which crashes the \
+             app; name the positions of the other arguments, such as %2$@ \
              (path: [{\"plural\":\"one\"}])"
                 .to_owned()
         )]
@@ -126,6 +126,29 @@ fn substitution_form_that_reads_the_number_as_another_type_is_an_error() {
     );
 }
 
+#[test]
+fn other_form_that_reads_the_number_as_another_type_is_an_error() {
+    let source = || plural("%lld file for %@", "Files for %@");
+
+    assert_eq!(
+        codes(source(), plural("%lld Datei für %@", "Dateien für %@")),
+        CONFLICT
+    );
+    assert_eq!(
+        codes(source(), plural("%lld Datei für %@", "Dateien für %2$@")),
+        NONE
+    );
+}
+
+/// The call passes a number, whatever the source's `other` form says.
+#[test]
+fn plain_translation_of_a_conflicting_plural_must_read_the_number_as_a_number() {
+    let source = || plural("%lld file", "Files %@");
+
+    assert_eq!(codes(source(), unit("Dateien: %@")), CONFLICT);
+    assert_eq!(codes(source(), unit("Dateien: %lld")), NONE);
+}
+
 const SONGS: &str = "%1$lld songs by %2$@";
 
 #[test]
@@ -135,18 +158,71 @@ fn argument_may_move_into_a_substitution_form() {
     assert_eq!(codes(unit(SONGS), target), NONE);
 }
 
+/// Languages without plural forms need no substitution.
+#[test]
+fn argument_may_move_out_of_the_source_forms_into_a_plain_translation() {
+    let source = || substitution("%#@n@", "%arg song by %2$@", "%arg songs by %2$@");
+
+    assert_eq!(codes(source(), unit("%2$@: %1$lld")), NONE);
+    assert_eq!(
+        codes(source(), unit("%lld")),
+        ["format_specifier_count_mismatch"]
+    );
+}
+
 #[test]
 fn argument_that_no_form_shows_is_still_missing() {
-    for (parent, one, other) in [
-        ("%#@n@", "%arg Lied", "%arg Lieder"),
-        // Another type and another argument than the source has.
-        ("%#@n@", "%arg Lied von %2$lld", "%arg Lieder von %2$lld"),
-        ("%#@n@", "%arg Lied von %3$@", "%arg Lieder von %3$@"),
-        // Shown by one form only.
-        ("%#@n@", "%arg Lied", "%arg Lieder von %2$@"),
+    const COUNT: &str = "format_specifier_count_mismatch";
+    const TYPE: &str = "format_specifier_type_mismatch";
+    // The error of the parent text, then those of the forms.
+    for (one, other, expected) in [
+        ("%arg Lied", "%arg Lieder", vec![COUNT]),
+        ("%arg Lied", "%arg Lieder von %2$@", vec![COUNT]),
+        (
+            "%arg Lied %2$lld",
+            "%arg Lieder %2$lld",
+            vec![COUNT, TYPE, TYPE],
+        ),
+        (
+            "%arg Lied %3$@",
+            "%arg Lieder %3$@",
+            vec![COUNT, COUNT, COUNT],
+        ),
     ] {
-        let codes = codes(unit(SONGS), substitution(parent, one, other));
-        assert_eq!(codes, ["format_specifier_count_mismatch"], "{parent} {one}");
+        let target = substitution("%#@n@", one, other);
+        assert_eq!(codes(unit(SONGS), target), expected, "{one} | {other}");
+    }
+}
+
+/// The source has no such substitution to compare its forms with.
+#[test]
+fn form_of_a_new_substitution_must_not_read_its_number_as_another_type() {
+    for (one, other, expected) in [
+        ("Ein Lied %@", "%arg Lieder", 1),
+        ("%arg Lied", "Lieder %@", 1),
+        ("Ein Lied %@", "Lieder %@", 2),
+        ("Ein Lied", "%arg Lieder", 0),
+    ] {
+        let codes = codes(unit(SONGS), substitution("%#@n@ von %2$@", one, other));
+        assert_eq!(codes, vec![CONFLICT[0]; expected], "{one} | {other}");
+    }
+}
+
+#[test]
+fn form_of_a_new_substitution_takes_only_arguments_of_the_source() {
+    for (other, expected) in [
+        ("%arg Lieder %2$@", None),
+        ("%arg Lieder %3$@", Some("format_specifier_count_mismatch")),
+        ("%arg Lieder %2$lld", Some("format_specifier_type_mismatch")),
+    ] {
+        for source in [SONGS, "%lld songs by %2$@"] {
+            let target = substitution("%#@n@ von %2$@", "Ein Lied", other);
+            assert_eq!(
+                codes(unit(source), target),
+                Vec::from_iter(expected),
+                "{source} | {other}"
+            );
+        }
     }
 }
 

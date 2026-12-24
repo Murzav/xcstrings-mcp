@@ -1,4 +1,4 @@
-use super::submission::formats::{LeafCheck, other_form};
+use super::submission::formats::{LeafCheck, other_form, plural_forms, substitution_parent};
 use super::{assessment, submission};
 use crate::model::specifier::{FormatComparison, extract_specifiers};
 use crate::model::translation::{CompletedTranslation, RejectedTranslation, ValidationIssue};
@@ -95,12 +95,22 @@ fn compare_with_source<'a>(
     value: &'a str,
 ) -> FormatComparison {
     let other = other_form(path).map(|path| source_texts(source, target, key, &path)[0]);
+    let forms: Vec<_> = plural_forms(path)
+        .iter()
+        .map(|path| source_texts(source, target, key, path)[0])
+        .collect();
+    // A symbolic key without a source text says nothing about its arguments.
+    let root = substitution_parent(path)
+        .filter(|_| source.is_some() || !extract_specifiers(key).is_empty())
+        .map(|parent| source_texts(source, None, key, parent)[0]);
     let mut rejected = None;
     for text in source_texts(source, target, key, path) {
         let comparison = LeafCheck {
             path,
             source: text,
             source_other: other,
+            source_forms: forms.clone(),
+            source_root: root,
             target: value,
             source_metadata: |name: &str| {
                 substitution(source, name).or_else(|| substitution(target, name))
