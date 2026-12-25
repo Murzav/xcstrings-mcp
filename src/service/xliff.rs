@@ -12,6 +12,7 @@ use import_state::{CoreElement, ImportElementKind, ImportState};
 use import_validation::DocumentValidator;
 
 mod apple_export;
+mod apple_format;
 mod apple_id;
 mod apple_import;
 mod apple_locale;

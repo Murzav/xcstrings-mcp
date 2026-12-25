@@ -83,9 +83,10 @@ few strings directly.
 
 Submission refuses these mistakes in strings with arguments:
 
-- A percent sign before a word reads an argument in a string that has some. Write `50 %% der` for "50 % der".
+- A single percent sign in a string with arguments reads one of them or is not shown. Write `50 %% der` for "50 % der".
 - Arguments in another order without their numbers. Write `%2$@ hat %1$lld`.
-- A plural form that leaves the number out must number the others: `One file for %2$@`. Without the position the app prints the wrong argument or crashes (`plural_argument_conflict`).
+- A plural form that leaves the number out, which it may do only where the source form does, must number the others: `One file for %2$@`. Without the position the app prints the wrong argument or crashes (`plural_argument_conflict`).
+- An argument may move between a text and the forms of its substitution (`%#@n@`), but then submit the text and all its forms in one call.
 - A substitution must format the same argument as the source substitution of that name (`substitution_argument_mismatch`).
 - `device.other` holds plain text without a substitution.
 

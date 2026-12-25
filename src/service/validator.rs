@@ -1,10 +1,8 @@
-use super::submission::formats::{
-    LeafCheck, current_parent, other_form, parent_forms, plural_forms,
-};
-use super::{assessment, submission};
-use crate::model::specifier::{FormatComparison, extract_specifiers};
+use super::submission::{batch, sources::compare_with_source};
+use super::{locale, submission};
+use crate::model::specifier::FormatComparison;
 use crate::model::translation::{CompletedTranslation, RejectedTranslation, ValidationIssue};
-use crate::model::xcstrings::{Localization, Substitution, XcStringsFile, paths::LeafStep};
+use crate::model::xcstrings::{XcStringsFile, paths::LeafStep};
 
 #[derive(Debug, Default)]
 pub struct TranslationValidationReport {
@@ -30,20 +28,29 @@ pub fn validate_translations_detailed(
         .into_iter()
         .map(|value| value.into_iter().collect())
         .collect();
-    let mut report = TranslationValidationReport::default();
+    let mut fitting = Vec::with_capacity(plans.len());
     for plan in plans {
         let request = &translations[plan.index];
-        if let Err(reason) = submission::mutation::validate(file, &plan.leaves) {
+        if let Some(spelling) = locale::other_spelling(file, &request.locale) {
+            let reason = format!(
+                "the catalog spells this locale {spelling:?}; use that code instead of {:?}",
+                request.locale
+            );
+            rejected[plan.index].push(submission::reject(request, "unknown_locale", reason));
+        } else if let Err(reason) = submission::mutation::validate(file, &plan.leaves) {
             let code = if reason.contains("substitution metadata") {
                 "missing_substitution_metadata"
             } else {
                 "invalid_path"
             };
             rejected[plan.index].push(submission::reject(request, code, reason));
-            continue;
+        } else {
+            fitting.push(plan);
         }
-        let formats = validate_translation_formats(file, request);
-        rejected[plan.index].extend(formats.rejected);
+    }
+    let mut report = TranslationValidationReport::default();
+    for (index, formats) in batch::check(file, translations, fitting) {
+        rejected[index].extend(formats.rejected);
         report.warnings.extend(formats.warnings);
         report.format_errors.extend(formats.format_errors);
     }
@@ -62,110 +69,28 @@ pub(crate) fn validate_translation_formats(
 ) -> TranslationValidationReport {
     let mut report = TranslationValidationReport::default();
     let (plans, _) = submission::prepare(file, std::slice::from_ref(request));
-    let Some(entry) = file.strings.get(&request.key) else {
-        return report;
-    };
-    let source = entry
-        .localizations
-        .as_ref()
-        .and_then(|locs| locs.get(&file.source_language));
-    let target = entry
-        .localizations
-        .as_ref()
-        .and_then(|locs| locs.get(&request.locale));
+    let (source, target) = batch::localizations(file, &request.key, &request.locale);
     for plan in plans {
         for (destination, value) in plan.leaves {
             // An explicit blank is an intentional Apple translation, not an absent target.
             if value.is_empty() {
                 continue;
             }
-            let comparison =
-                compare_with_source(source, target, &request.key, &destination.path, &value);
+            let comparison = compare_with_source(
+                source,
+                target,
+                target,
+                &request.key,
+                &destination.path,
+                &value,
+            );
             append_comparison(&mut report, request, &destination.path, comparison);
         }
     }
     report
 }
 
-/// A translation without a single source counterpart is acceptable when it takes
-/// the same arguments as at least one of the source texts it stands in for.
-fn compare_with_source<'a>(
-    source: Option<&'a Localization>,
-    target: Option<&'a Localization>,
-    key: &'a str,
-    path: &'a [LeafStep],
-    value: &'a str,
-) -> FormatComparison {
-    let other = other_form(path).map(|path| source_texts(source, target, key, &path)[0]);
-    let forms: Vec<_> = plural_forms(path)
-        .iter()
-        .map(|path| source_texts(source, target, key, path)[0])
-        .collect();
-    // A symbolic key without a source text says nothing about its arguments.
-    let roots: Vec<_> = parent_forms(path)
-        .iter()
-        .filter(|_| source.is_some() || !extract_specifiers(key).is_empty())
-        .map(|path| source_texts(source, None, key, path)[0])
-        .collect();
-    let target_root = current_parent(target, path);
-    let mut rejected = None;
-    for text in source_texts(source, target, key, path) {
-        let comparison = LeafCheck {
-            path,
-            source: text,
-            source_other: other,
-            source_forms: forms.clone(),
-            source_roots: roots.clone(),
-            target_root,
-            target: value,
-            source_metadata: |name: &str| {
-                substitution(source, name).or_else(|| substitution(target, name))
-            },
-            target_metadata: |name: &str| {
-                substitution(target, name).or_else(|| substitution(source, name))
-            },
-        }
-        .compare();
-        if comparison.errors.is_empty() {
-            return comparison;
-        }
-        rejected.get_or_insert(comparison);
-    }
-    rejected.unwrap_or_default()
-}
-
-/// Every text a leaf may be compared with, never empty.
-fn source_texts<'a>(
-    source: Option<&'a Localization>,
-    target: Option<&'a Localization>,
-    key: &'a str,
-    path: &[LeafStep],
-) -> Vec<&'a str> {
-    let mut texts: Vec<_> = source
-        .map(|node| assessment::source_candidates(node, path))
-        .unwrap_or_default()
-        .into_iter()
-        .map(|unit| unit.value.as_str())
-        .collect();
-    if texts.is_empty() {
-        // A key that takes arguments is itself the source text. Fragments and
-        // symbolic keys have no source to compare with, only the current target.
-        let fragment = path
-            .iter()
-            .any(|step| matches!(step, LeafStep::Substitution(_)));
-        let current = (fragment || extract_specifiers(key).is_empty())
-            .then(|| target.and_then(|node| assessment::source_unit(node, path)))
-            .flatten();
-        texts.push(current.map_or(key, |unit| unit.value.as_str()));
-    }
-    texts
-}
-
-fn substitution<'a>(root: Option<&'a Localization>, name: &str) -> Option<&'a Substitution> {
-    root?.substitutions.as_ref()?.get(name)
-}
-
-fn append_comparison(
+pub(crate) fn append_comparison(
     report: &mut TranslationValidationReport,
     request: &CompletedTranslation,
     path: &[LeafStep],

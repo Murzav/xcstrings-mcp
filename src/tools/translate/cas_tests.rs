@@ -222,8 +222,16 @@ async fn combined_orphan_batch(dry_run: bool) {
     request.continue_on_error = false;
     request.translations = serde_json::from_value(json!([{"expected_source_version":"","key":"k","locale":"de","path":[{"device":"iphone"}],"value":"%lld Handy"},{"expected_source_version":"","key":"k","locale":"de","path":[{"device":"ipad"}],"value":"%lld Tablet"}])).unwrap();
     let parsed = crate::service::parser::parse(&catalog).unwrap();
+    // Each is fine alone; together they leave the substitution without a user.
+    let alone = |one| crate::service::validator::validate_translations(&parsed, &[one]);
     assert!(
-        crate::service::validator::validate_translations(&parsed, &request.translations).is_empty()
+        request
+            .translations
+            .iter()
+            .cloned()
+            .flat_map(alone)
+            .next()
+            .is_none()
     );
 
     let result = handle_submit_translations(

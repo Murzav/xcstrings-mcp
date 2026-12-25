@@ -12,7 +12,10 @@ mod leaf;
 mod placeholders;
 pub use comparison::compare_formats;
 pub use comparison::{FormatArgumentRole, ObservedFormatArgument, observed_format_arguments};
-pub(crate) use form::{form_keeps_arguments, substitution_form_issue, unescaped_percent_in_form};
+pub(crate) use form::{
+    dropped_argument, form_keeps_arguments, omitted_number, substitution_form_issue,
+    unescaped_percent_in_form,
+};
 pub(crate) use leaf::{FormatScope, LeafText, ReferencedForms, compare_leaf_texts};
 pub use placeholders::substitution_placeholder_ranges;
 

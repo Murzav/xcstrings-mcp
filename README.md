@@ -291,8 +291,8 @@ Validation refuses text that Foundation would print wrongly or crash on. The usu
 
 | Error | Fix |
 |-------|-----|
-| `unescaped_percent` | `50 % der` reads an argument in a string that has some: write `50 %% der` |
-| `plural_argument_conflict` | The form leaves the number out: number the others, `One file for %2$@` |
+| `unescaped_percent` | `50 % der` reads an argument in a string that has some, and other single signs are not shown: write `50 %% der` |
+| `plural_argument_conflict` | The form leaves the number out: number the others, `One file for %2$@`. If the source form shows the number, show it too |
 | `substitution_argument_mismatch` | Give the substitution the `argNum` of the source, or a name the source does not use |
 | `format_specifier_count_mismatch` | Show the same arguments as the source |
 
@@ -458,7 +458,7 @@ xcstrings-mcp export Localizable.xcstrings --locale fr --all --original App/Loca
 xcstrings-mcp import Localizable.xcstrings --xliff fr.xliff --source-versions fr.xliff.source-versions.json --original App/Localizable.xcstrings --dry-run --json
 ```
 
-`--json` is available everywhere for machine-readable output. Mutating commands support `--dry-run`. Exit codes: 0 for success, 1 for a failure, and 2 when `validate` finds errors or warnings, `export` skips keys, or a `merge` preview has unresolved conflicts. Validation keeps definite format mismatches and invalid positional arguments blocking, recognizes arguments next to unspaced Han, Hiragana, Katakana, and Hangul text, and rejects `%arg` when it is merely a prefix of a longer Unicode word. XLIFF import reports accepted ambiguous percent sequences in `warnings[]` (and on stderr in human-readable mode).
+`--json` is available everywhere for machine-readable output. Mutating commands support `--dry-run`. Exit codes: 0 for success, 1 for a failure, and 2 when `validate` finds errors or warnings, `export` skips keys, `import` rejects the file, or a `merge` preview has unresolved conflicts. Validation keeps definite format mismatches and invalid positional arguments blocking, recognizes arguments next to unspaced Han, Hiragana, Katakana, and Hangul text, and rejects `%arg` when it is merely a prefix of a longer Unicode word. XLIFF import reports accepted ambiguous percent sequences in `warnings[]` (and on stderr in human-readable mode).
 
 ### CLI Options
 

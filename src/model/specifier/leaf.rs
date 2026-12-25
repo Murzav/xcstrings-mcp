@@ -182,6 +182,10 @@ fn names_the_position(
         && numbered(target, true)
         && types(&shown) == types(&meant)
         && meant
+            .arguments
+            .iter()
+            .all(|(position, kind)| kind.is_number() || shown.arguments.get(position) == Some(kind))
+        && meant
             .occurrences
             .iter()
             .all(|one| all.occurrences.contains(one))
@@ -298,19 +302,30 @@ fn compare_all_arguments(
     target: &LeafText<'_>,
     comparison: &mut FormatComparison,
 ) {
+    // `None` if the source forms differ from each other.
     let same = arguments_with_forms(source, FormatScope::Parent)
-        .is_some_and(|all| arguments_with_forms(target, FormatScope::Parent) == Some(all));
-    if same {
+        .map(|all| arguments_with_forms(target, FormatScope::Parent) == Some(all));
+    if same == Some(true) {
         comparison.errors.clear();
         return;
     }
-    let (Some(expected), Some(shown)) = (always_shown(source), always_shown(target)) else {
+    if same.is_none()
+        && every_occurrence(source).is_some_and(|all| every_occurrence(target) == Some(all))
+    {
+        comparison.errors.clear();
+    }
+    let (Some((expected, ever_source)), Some((shown, ever_target))) =
+        (shown_positions(source), shown_positions(target))
+    else {
         return;
     };
     // Forms of a common substitution are compared one by one instead.
     if comparison.errors.is_empty()
         && !share_substitution(source, target)
-        && let Some(lost) = expected.difference(&shown).next()
+        && let Some(lost) = expected
+            .difference(&shown)
+            .next()
+            .or_else(|| ever_source.difference(&ever_target).next())
     {
         comparison.errors.push(FormatComparisonIssue {
             code: "format_specifier_count_mismatch",
@@ -322,17 +337,20 @@ fn compare_all_arguments(
     }
 }
 
-/// Positions that a parent text shows whichever forms its substitutions take.
-fn always_shown(text: &LeafText<'_>) -> Option<BTreeSet<u32>> {
+/// Positions that a parent text shows whichever forms its substitutions take, and
+/// those that it shows with some of them.
+fn shown_positions(text: &LeafText<'_>) -> Option<(BTreeSet<u32>, BTreeSet<u32>)> {
     let mut shown: BTreeSet<u32> = logical(&text.expanded, FormatScope::Parent)?
         .arguments
         .into_keys()
         .collect();
+    let mut ever = shown.clone();
     for substitution in &text.substitutions {
         let scope = FormatScope::Substitution(substitution.position);
         let mut common: Option<BTreeSet<u32>> = None;
         for form in &substitution.texts {
             let positions: BTreeSet<u32> = logical(form, scope)?.arguments.into_keys().collect();
+            ever.extend(&positions);
             common = Some(match common {
                 Some(common) => &common & &positions,
                 None => positions,
@@ -340,7 +358,22 @@ fn always_shown(text: &LeafText<'_>) -> Option<BTreeSet<u32>> {
         }
         shown.extend(common.unwrap_or_default());
     }
-    Some(shown)
+    Some((shown, ever))
+}
+
+/// Each argument, once per format, that the text or any form of it shows.
+fn every_occurrence(text: &LeafText<'_>) -> Option<BTreeSet<FormatOccurrence>> {
+    let mut all: BTreeSet<_> = logical(&text.expanded, FormatScope::Parent)?
+        .occurrences
+        .into_iter()
+        .collect();
+    for substitution in &text.substitutions {
+        let scope = FormatScope::Substitution(substitution.position);
+        for form in &substitution.texts {
+            all.extend(logical(form, scope)?.occurrences);
+        }
+    }
+    Some(all)
 }
 
 /// All arguments a reader sees: those of the text itself and those that every form

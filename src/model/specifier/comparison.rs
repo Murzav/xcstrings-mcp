@@ -92,24 +92,45 @@ pub(super) fn report_unescaped_percent(
 }
 
 /// In a string with arguments, `% d` in "% de" takes one of them and crashes the
-/// app. A sequence that a source text has too is left to the warning.
+/// app, and so does `% P`, which C does not know. Other lone signs are not printed.
+/// A sequence that a source text has too is left to the warning.
 pub(super) fn unescaped_percent(sources: &[&str], target: &str) -> Option<FormatComparisonIssue> {
-    let sources: Vec<_> = sources.iter().map(|text| analyze_format(text)).collect();
-    if sources.iter().all(|source| source.arguments.is_empty()) {
+    let read: Vec<_> = sources.iter().map(|text| analyze_format(text)).collect();
+    if read.iter().all(|source| source.arguments.is_empty()) {
         return None;
     }
-    let known = |raw: &str| {
-        let mut spans = sources.iter().flat_map(|source| &source.ambiguous);
-        spans.any(|span| span.raw == raw)
-    };
-    let target = analyze_format(target);
-    let span = target.ambiguous.iter().find(|span| !known(&span.raw))?;
+    let known: Vec<&str> = sources
+        .iter()
+        .zip(&read)
+        .flat_map(|(text, analysis)| lone_percents(text, analysis))
+        .collect();
+    let analysis = analyze_format(target);
+    let mut lone = lone_percents(target, &analysis);
+    let sequence = lone.find(|sequence| !known.contains(sequence))?;
     Some(FormatComparisonIssue {
         code: "unescaped_percent",
         message: format!(
-            "translation contains {:?}, which reads an argument; write %% for a percent sign",
-            span.raw
+            "translation contains {sequence:?}, which reads an argument or is not shown; write %% \
+             for a percent sign"
         ),
+    })
+}
+
+/// Percent signs that are neither `%%` nor part of a definite argument, each with
+/// the character that decides how Foundation reads it.
+fn lone_percents<'t>(
+    text: &'t str,
+    analysis: &'t FormatAnalysis,
+) -> impl Iterator<Item = &'t str> + 't {
+    let literal = analysis.literals.iter().filter(|span| span.raw == "%");
+    analysis.ambiguous.iter().chain(literal).map(|span| {
+        let rest = &text[span.start + 1..];
+        let skipped = |ch: char| ch.is_ascii_digit() || " .+-#'$*".contains(ch);
+        let deciding = rest.find(|ch| !skipped(ch));
+        let end = deciding.map_or(rest.len(), |index| {
+            index + rest[index..].chars().next().map_or(0, char::len_utf8)
+        });
+        text[span.start..span.start + 1 + end].trim_end()
     })
 }
 

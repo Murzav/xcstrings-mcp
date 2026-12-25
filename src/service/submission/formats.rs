@@ -1,7 +1,7 @@
 use crate::model::specifier::{
     FormatComparison, FormatComparisonIssue, FormatScope, LeafText, ReferencedForms,
-    compare_leaf_texts, form_keeps_arguments, substitution_form_issue,
-    substitution_placeholder_ranges, unescaped_percent_in_form,
+    compare_leaf_texts, dropped_argument, form_keeps_arguments, omitted_number,
+    substitution_form_issue, substitution_placeholder_ranges, unescaped_percent_in_form,
 };
 use crate::model::xcstrings::{
     DeviceCategory, Localization, Substitution, Variations, paths::LeafStep,
@@ -18,8 +18,10 @@ pub(crate) struct LeafCheck<'a, S, T> {
     pub source_forms: Vec<&'a str>,
     /// The source texts in place of the one around a substitution form.
     pub source_roots: Vec<&'a str>,
-    /// The current translation of the text around a substitution form.
+    /// The translation of the text around a substitution form.
     pub target_root: Option<&'a str>,
+    /// The present translation of a leaf without a source counterpart.
+    pub current: Option<&'a str>,
     pub target: &'a str,
     /// Each side has its own metadata: names and argument numbers may differ.
     pub source_metadata: S,
@@ -90,6 +92,7 @@ where
         let target = expand(self.target, own, &self.target_metadata)?;
         let mut moved = false;
         let mut percent = None;
+        let mut omitted = None;
         if let Some(own) = own {
             let roots = self
                 .source_roots
@@ -105,11 +108,26 @@ where
             percent = unescaped_percent_in_form(&target.expanded, &roots);
             if let Some(parent) = self.target_root {
                 let parent = expand(parent, None, &self.target_metadata)?;
+                let is_other =
+                    matches!(self.path.last(), Some(LeafStep::Plural(form)) if form == "other");
+                let current = self.current.filter(|text| !text.is_empty());
+                let current = current
+                    .map(|text| expand(text, Some(own), &self.target_metadata))
+                    .transpose()?;
+                let (form, parent_text) = (&target.expanded, &parent.expanded);
+                omitted = current
+                    .and_then(|current| {
+                        dropped_argument(&current.expanded, form, parent_text, own.0, &roots)
+                    })
+                    .or_else(|| {
+                        let source = roots.last().filter(|_| is_other)?;
+                        omitted_number(form, parent_text, own.0, source)
+                    });
                 moved = form_keeps_arguments(
                     &source.expanded,
                     &target.expanded,
                     &parent.expanded,
-                    own.0,
+                    own,
                     &roots,
                 );
             }
@@ -141,7 +159,7 @@ where
                 .retain(|issue| issue.code == "unescaped_percent");
         }
         if comparison.errors.is_empty() {
-            comparison.errors.extend(percent);
+            comparison.errors.extend(percent.or(omitted));
         }
         Ok(comparison)
     }
@@ -272,5 +290,7 @@ fn form_texts(variations: &Variations) -> Vec<&str> {
             let own = node.string_unit.as_ref().map(|unit| unit.value.as_str());
             own.into_iter().chain(nested)
         })
+        // A blank form is not translated yet.
+        .filter(|text| !text.is_empty())
         .collect()
 }

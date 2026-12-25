@@ -21,6 +21,23 @@ fn percent_sign_that_would_read_an_argument_is_an_error() {
         ("%dkm to %@", "%skm %@", vec!["unescaped_percent"]),
         ("%lld%% off %@", "%lld%% de %@", vec![]),
         ("%dkm to %@", "%dkm %@", vec![]),
+        // Foundation reads `% P` and `%. G` as arguments too, and drops the sign
+        // of `% R`: it prints "7  Rabatt".
+        (
+            "%lld%% off %@",
+            "%lld % Personen %@",
+            vec!["unescaped_percent"],
+        ),
+        ("%lld%% off %@", "%lld %. G %@", vec!["unescaped_percent"]),
+        (
+            "%lld%% off %@",
+            "%lld % Rabatt %@",
+            vec!["unescaped_percent"],
+        ),
+        ("%lld%%", "%lld %", vec!["unescaped_percent"]),
+        // The source has the same defect.
+        ("%lld%", "%lld %", vec![]),
+        ("%lld%", "%lld % Personen", vec!["unescaped_percent"]),
         // Without arguments the text may not be a format string at all.
         ("100% free", "100 % de rabais", vec![]),
     ];
@@ -63,6 +80,12 @@ fn plural_form_may_name_the_argument_that_the_source_form_gets_wrong() {
     ] {
         assert_eq!(codes(source(), target(one)), [code], "{one}");
     }
+    // An object is not what a count could be confused with.
+    let object = plural("%@: one", "%@: %lld files in %@");
+    assert_eq!(
+        codes(object, plural("Eine in %3$@", "%@: %lld Dateien in %@")),
+        ["format_specifier_count_mismatch"]
+    );
     let numbered = plural("One of %1$lld", "%1$lld of %2$lld");
     assert_eq!(
         codes(numbered, target("Eins von %2$lld")),
@@ -94,6 +117,70 @@ fn argument_may_move_from_the_forms_to_the_parent_text() {
         codes(source(), lost),
         ["format_specifier_count_mismatch"; 2]
     );
+}
+
+/// The check for moved arguments looked at their positions and types only.
+#[test]
+fn arguments_that_stay_in_a_form_keep_their_format_and_number() {
+    let source = || substitution("%#@n@", "%arg song, %2$.1f MB", "%arg songs, %2$.1f MB");
+    let target = |other: &str| substitution("%#@n@", "%arg Lied, %2$.1f MB", other);
+
+    assert_eq!(codes(source(), target("%arg Lieder, %2$.1f MB")), NONE);
+    for (other, code) in [
+        ("%arg Lieder, %2$f MB", "format_specifier_type_mismatch"),
+        ("%arg Lieder, %2$05.1f MB", "format_specifier_type_mismatch"),
+        (
+            "%arg Lieder, %2$.1f/%2$.1f MB",
+            "format_specifier_count_mismatch",
+        ),
+    ] {
+        assert_eq!(codes(source(), target(other)), [code], "{other}");
+    }
+}
+
+/// `other` is what most numbers use; nothing else shows the number.
+#[test]
+fn other_form_that_only_the_translation_has_must_show_the_number() {
+    let missing = "format_specifier_count_mismatch";
+    let many = plural("%lld", "%lld x %@");
+    let twice = unit("%1$lld songs, all %1$lld by %2$@");
+    for (source, parent, one, other, expected) in [
+        (
+            unit(SONGS),
+            "%#@n@ von %2$@",
+            "%arg Lied",
+            "Lieder",
+            vec![missing],
+        ),
+        (
+            unit(SONGS),
+            "%#@n@ von %2$@",
+            "Ein Lied",
+            "%arg Lieder",
+            vec![],
+        ),
+        (twice, "%1$lld %#@n@ von %2$@", "Lied", "Lieder", vec![]),
+        (many, "%#@n@", "%2$@", "%2$@", vec![missing]),
+    ] {
+        let target = substitution(parent, one, other);
+        assert_eq!(codes(source, target), expected, "{parent} | {other}");
+    }
+    // The source leaves the number out as well.
+    let vague = substitution("%#@n@ by %2$@", "%arg song", "Many songs");
+    let german = renamed_substitution("%#@lieder@ von %2$@", "%arg Lied", "Viele Lieder");
+    assert_eq!(codes(vague, german), NONE);
+}
+
+/// "%lld" in `one` shows the first number again, so only `other` has the second.
+#[test]
+fn argument_that_only_some_source_forms_show_must_not_disappear() {
+    let source = || substitution("%#@n@", "%arg of %lld", "%arg of %2$lld");
+
+    assert_eq!(
+        codes(source(), unit("%lld")),
+        ["format_specifier_count_mismatch"]
+    );
+    assert_eq!(codes(source(), unit("%1$lld von %2$lld")), NONE);
 }
 
 /// A form that only the translation has was compared with its current text, so

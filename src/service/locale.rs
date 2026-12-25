@@ -18,6 +18,22 @@ pub fn contains_locale(file: &XcStringsFile, locale: &str) -> bool {
         })
 }
 
+/// The spelling the catalog has for `locale`, if it differs from it only by case.
+pub(crate) fn other_spelling<'a>(file: &'a XcStringsFile, locale: &str) -> Option<&'a str> {
+    if contains_locale(file, locale) {
+        return None;
+    }
+    let texts = file
+        .strings
+        .values()
+        .filter_map(|entry| entry.localizations.as_ref());
+    texts
+        .flat_map(|texts| texts.keys())
+        .chain([&file.source_language])
+        .find(|spelling| spelling.eq_ignore_ascii_case(locale))
+        .map(String::as_str)
+}
+
 /// List all locales found across all entries with translation statistics.
 pub fn list_locales(file: &XcStringsFile) -> Vec<LocaleInfo> {
     let mut all_locales = BTreeSet::new();

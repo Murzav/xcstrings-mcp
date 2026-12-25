@@ -1,19 +1,13 @@
 use super::{
-    apple_id,
+    apple_format, apple_id,
     apple_locale::{self, SourceMatch},
-    apple_mutation, apple_parents, apple_source,
-    apple_substitutions::{self, Metadata},
+    apple_mutation, apple_parents, apple_source, apple_substitutions,
 };
 use crate::{
     error::XcStringsError,
     model::{
-        specifier::extract_specifiers,
-        translation::ValidationIssue,
         xcstrings::{TranslationState, XcStringsFile, paths::LeafStep},
         xliff::*,
-    },
-    service::submission::formats::{
-        LeafCheck, current_parent, other_form, parent_forms, plural_forms,
     },
 };
 use std::collections::{HashMap, HashSet};
@@ -221,31 +215,16 @@ pub fn plan_import(
             });
         }
     };
-    for work in &works {
-        if let Err(message) = validate_format(file, work, &metadata, &mut report.warnings) {
-            reject(
-                &mut report,
-                "format_mismatch",
-                &work.unit.id,
-                message,
-                Some(work.destination.clone()),
-            );
-        }
-    }
-    if !report.rejected.is_empty() {
-        return Ok(XliffImportPlan {
-            candidate: None,
-            report,
-        });
-    }
     // A separately owned candidate ensures any late shape error cannot partially mutate input.
     let mut candidate = file.clone();
+    // Reported only if the texts themselves are fine.
+    let mut misplaced = XliffImportReport::default();
     for work in &works {
         let value = match apple_substitutions::import_text(work, &metadata) {
             Ok(value) => value,
             Err(message) => {
                 reject(
-                    &mut report,
+                    &mut misplaced,
                     "substitution_metadata",
                     &work.unit.id,
                     message,
@@ -256,7 +235,7 @@ pub fn plan_import(
         };
         if let Err(message) = apple_mutation::apply(&mut candidate, work, value, &metadata) {
             reject(
-                &mut report,
+                &mut misplaced,
                 "shape_conflict",
                 &work.unit.id,
                 message,
@@ -264,13 +243,40 @@ pub fn plan_import(
             );
         }
     }
+    apple_parents::connect_substitutions(&mut candidate, &works);
+    for work in &works {
+        if let Err(message) =
+            apple_format::validate_format((file, &candidate), work, &metadata, &mut report.warnings)
+        {
+            reject(
+                &mut report,
+                "format_mismatch",
+                &work.unit.id,
+                message,
+                Some(work.destination.clone()),
+            );
+        }
+    }
+    for (work, message) in apple_format::broken_texts((file, &candidate), &works) {
+        if report.rejected.is_empty() {
+            reject(
+                &mut report,
+                "format_mismatch",
+                &work.unit.id,
+                message,
+                Some(work.destination.clone()),
+            );
+        }
+    }
+    if report.rejected.is_empty() {
+        report.rejected = misplaced.rejected;
+    }
     if !report.rejected.is_empty() {
         return Ok(XliffImportPlan {
             candidate: None,
             report,
         });
     }
-    apple_parents::connect_substitutions(&mut candidate, &works);
     for work in &works {
         if let Err(message) = apple_mutation::validate_candidate(&candidate, work) {
             reject(
@@ -358,110 +364,6 @@ pub(super) fn state(unit: &XliffUnit) -> Result<TranslationState, String> {
         ) => Ok(state),
         Some(extension) if extension.starts_with("x-") => Ok(state),
         Some(other) => Err(format!("unsupported target state-qualifier '{other}'")),
-    }
-}
-fn validate_format(
-    file: &XcStringsFile,
-    work: &Work<'_>,
-    metadata: &Metadata,
-    warnings: &mut Vec<ValidationIssue>,
-) -> Result<(), String> {
-    let target = work.unit.target.as_deref().ok_or("missing target")?;
-    if target.is_empty() {
-        return Ok(());
-    }
-    let entry = &file.strings[&work.destination.key];
-    let source = entry
-        .localizations
-        .as_ref()
-        .and_then(|l| l.get(&file.source_language));
-    let path = &work.destination.path;
-    let substitution = path
-        .iter()
-        .position(|step| matches!(step, LeafStep::Substitution(_)));
-    let existing = entry
-        .localizations
-        .as_ref()
-        .and_then(|l| l.get(&work.destination.locale));
-    let reference_text = |path: &[LeafStep]| {
-        let leaf =
-            |root| apple_source::source_leaf(root, path).map(|(_, unit)| unit.value.as_str());
-        let text = source.and_then(leaf);
-        if !path
-            .iter()
-            .any(|step| matches!(step, LeafStep::Substitution(_)))
-        {
-            return text.unwrap_or(work.destination.key.as_str());
-        }
-        // Only the target has this substitution, so its current text is the one
-        // to keep the arguments of.
-        text.or_else(|| existing.and_then(leaf)).unwrap_or("%arg")
-    };
-    let parent = &path[..substitution.unwrap_or(0)];
-    let target_metadata = |name: &str| {
-        let key = |parent: &[LeafStep]| {
-            (
-                work.destination.key.clone(),
-                parent.to_vec(),
-                name.to_owned(),
-            )
-        };
-        metadata
-            .get(&key(parent))
-            .or_else(|| existing?.substitutions.as_ref()?.get(name))
-            .or_else(|| source?.substitutions.as_ref()?.get(name))
-    };
-    if let Some(LeafStep::Substitution(name)) = substitution.map(|index| &path[index])
-        && let Some(original) = source.and_then(|root| root.substitutions.as_ref()?.get(name))
-        && let Some(translated) = target_metadata(name)
-        && original.format_specifier != translated.format_specifier
-    {
-        return Err(format!(
-            "substitution '{name}' formats its argument differently in the source and the target"
-        ));
-    }
-    let target = apple_substitutions::import_text(work, metadata)?;
-    let comparison = LeafCheck {
-        path,
-        source: reference_text(path),
-        source_other: other_form(path).map(|path| reference_text(&path)),
-        source_forms: plural_forms(path)
-            .iter()
-            .map(|path| reference_text(path))
-            .collect(),
-        source_roots: parent_forms(path)
-            .iter()
-            .filter(|_| source.is_some() || !extract_specifiers(&work.destination.key).is_empty())
-            .map(|path| reference_text(path))
-            .collect(),
-        target_root: current_parent(existing, path),
-        target: &target,
-        // Each side has its own argument definitions; target metadata must not
-        // shadow the source's.
-        source_metadata: |name: &str| {
-            source
-                .and_then(|root| root.substitutions.as_ref()?.get(name))
-                .or_else(|| target_metadata(name))
-        },
-        target_metadata,
-    }
-    .compare();
-    for warning in comparison.warnings {
-        warnings.push(ValidationIssue {
-            key: work.destination.key.clone(),
-            issue_type: warning.code.into(),
-            message: warning.message,
-        });
-    }
-    if comparison.errors.is_empty() {
-        Ok(())
-    } else {
-        Err(comparison
-            .errors
-            .into_iter()
-            .map(|e| e.message)
-            .collect::<Vec<_>>()
-            .join("; "))
     }
 }
 fn validate_source(

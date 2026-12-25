@@ -3,7 +3,9 @@
 
 use std::collections::BTreeMap;
 
-use super::comparison::{ArgumentType, argument_type, unescaped_percent};
+use super::comparison::{
+    ArgumentType, FormatOccurrence, LogicalFormat, argument_type, unescaped_percent,
+};
 use super::leaf::{logical, number_conflict};
 use super::{FormatComparisonIssue, FormatScope, LeafText, analyze_format};
 
@@ -46,6 +48,71 @@ pub(crate) fn substitution_form_issue(
         })
 }
 
+/// An argument that the form shows now, and that nothing would show any more: a form
+/// that only the translation has cannot be compared with one of the source.
+pub(crate) fn dropped_argument(
+    current: &str,
+    form: &str,
+    parent: &str,
+    number: u32,
+    sources: &[LeafText<'_>],
+) -> Option<FormatComparisonIssue> {
+    let scope = FormatScope::Substitution(number);
+    let known = KnownArguments::of(sources).types;
+    let (form, parent) = (logical(form, scope)?, logical(parent, FormatScope::Parent)?);
+    let mut dropped = logical(current, scope)?.arguments.into_iter();
+    let (position, _) = dropped.find(|(position, kind)| {
+        *position != number
+            && known.get(position) == Some(kind)
+            && !form.arguments.contains_key(position)
+            && !parent.arguments.contains_key(position)
+    })?;
+    Some(FormatComparisonIssue {
+        code: "format_specifier_count_mismatch",
+        message: format!(
+            "format specifier count mismatch: this form showed argument {position}, and the text \
+             around it does not"
+        ),
+    })
+}
+
+/// `other` is the form most numbers use, so without the number in it nobody sees
+/// how many are meant. Checks a form whose number no other text shows; `source` is
+/// the source text for the same numbers.
+pub(crate) fn omitted_number(
+    form: &str,
+    parent: &str,
+    number: u32,
+    source: &LeafText<'_>,
+) -> Option<FormatComparisonIssue> {
+    let times = |text: &str| {
+        logical(text, FormatScope::Parent).map(|format| shown_at(&format, number).len())
+    };
+    let shows = |text: &str| {
+        logical(text, FormatScope::Substitution(number))
+            .is_some_and(|format| format.arguments.contains_key(&number))
+    };
+    // The parent text names the substitution once.
+    if shows(form) || times(parent)? > 1 {
+        return None;
+    }
+    let mut varied = source
+        .substitutions
+        .iter()
+        .filter(|one| one.position == number);
+    let expected = match varied.next() {
+        Some(one) => one.texts.iter().all(|text| shows(text)),
+        None => times(&source.expanded)? > 0,
+    };
+    expected.then(|| FormatComparisonIssue {
+        code: "format_specifier_count_mismatch",
+        message: format!(
+            "format specifier count mismatch: the `other` form does not show argument {number}, \
+             the number, and neither does the text around it"
+        ),
+    })
+}
+
 /// A percent sign in a form that would read an argument, unless some text of the
 /// source has the same sequence.
 pub(crate) fn unescaped_percent_in_form(
@@ -68,11 +135,23 @@ pub(crate) fn form_keeps_arguments(
     reference: &str,
     form: &str,
     parent: &str,
-    number: u32,
+    (number, specifier): (u32, &str),
     sources: &[LeafText<'_>],
 ) -> bool {
     let scope = FormatScope::Substitution(number);
-    let known = KnownArguments::of(sources).types;
+    let known = KnownArguments::of(sources);
+    let as_in_source = |form: &LogicalFormat| {
+        form.arguments.keys().all(|position| {
+            let shown = shown_at(form, *position);
+            let mut in_source = known.shown.iter().map(|text| shown_at(text, *position));
+            in_source.any(|one| one == shown)
+                || *position == number && {
+                    let plain = logical(&format!("%{number}${specifier}"), scope);
+                    plain.is_some_and(|plain| plain.occurrences == shown)
+                }
+        })
+    };
+    let known = &known.types;
     let (Some(form), Some(parent)) = (logical(form, scope), logical(parent, FormatScope::Parent))
     else {
         return false;
@@ -89,7 +168,14 @@ pub(crate) fn form_keeps_arguments(
         .arguments
         .keys()
         .filter(|position| !expected.contains_key(position));
-    kept && !added.any(by_parent) && !known.is_empty()
+    kept && !added.any(by_parent) && as_in_source(&form)
+}
+
+fn shown_at(format: &LogicalFormat, position: u32) -> Vec<FormatOccurrence> {
+    let all = format.occurrences.iter();
+    all.filter(|one| one.position == position)
+        .cloned()
+        .collect()
 }
 
 /// The arguments that the source shows to exist.
@@ -99,6 +185,8 @@ struct KnownArguments {
     /// Argument types of the source texts with format errors. Such a text does not
     /// tell the positions, so a translation may use any that fits.
     unclear: Vec<Vec<ArgumentType>>,
+    /// Every readable text and form.
+    shown: Vec<LogicalFormat>,
 }
 
 impl KnownArguments {
@@ -111,13 +199,14 @@ impl KnownArguments {
                 known.add_unclear(&text.expanded, None);
                 continue;
             };
-            for (position, kind) in format.arguments {
+            for (&position, &kind) in &format.arguments {
                 // Where plural forms contradict each other, the call passes the number.
                 let entry = known.types.entry(position).or_insert(kind);
                 if kind.is_number() {
                     *entry = kind;
                 }
             }
+            known.shown.push(format);
         }
         // What the text itself says about an argument beats what a form says.
         for substitution in texts.iter().flat_map(|text| &text.substitutions) {
@@ -125,9 +214,10 @@ impl KnownArguments {
             for form in &substitution.texts {
                 match logical(form, FormatScope::Substitution(own)) {
                     Some(format) => {
-                        for (position, kind) in format.arguments {
+                        for (&position, &kind) in &format.arguments {
                             known.types.entry(position).or_insert(kind);
                         }
+                        known.shown.push(format);
                     }
                     None => known.add_unclear(form, Some(own)),
                 }

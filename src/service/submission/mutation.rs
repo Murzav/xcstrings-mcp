@@ -22,7 +22,7 @@ pub(crate) fn validate(
     prepare_entry(file, leaves).map(|_| ())
 }
 
-fn prepare_entry(
+pub(crate) fn prepare_entry(
     file: &XcStringsFile,
     leaves: &[(TranslationDestination, String)],
 ) -> Result<Option<(String, crate::model::xcstrings::StringEntry)>, String> {
