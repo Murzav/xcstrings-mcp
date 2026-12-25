@@ -95,3 +95,55 @@ fn regular_xml_destination_resolves_without_creating_it() {
     assert!(!output.exists());
     assert_eq!(fs::read(&source).unwrap(), INPUT.as_bytes());
 }
+
+/// Export `Localizable.xcstrings` of `directory` for German.
+fn export(directory: &TempDir, output: &str, options: &[&str]) {
+    Command::cargo_bin("xcstrings-mcp")
+        .unwrap()
+        .current_dir(directory.path())
+        .args(["export", "Localizable.xcstrings", "--locale", "de", "--all"])
+        .args(["--output", output])
+        .args(options)
+        .assert()
+        .success();
+}
+
+const NO_VERSIONS: &str = "{}\n";
+
+/// A map of the replaced file would certify the new one.
+#[cfg(unix)]
+#[test]
+fn export_through_a_link_empties_the_map_beside_the_real_file() {
+    let directory = TempDir::new().unwrap();
+    let path = |name: &str| directory.path().join(name);
+    fs::write(path("Localizable.xcstrings"), INPUT).unwrap();
+    export(&directory, "real.xliff", &[]);
+    let versions = fs::read_to_string(path("real.xliff.source-versions.json")).unwrap();
+    assert_ne!(versions, NO_VERSIONS);
+    std::os::unix::fs::symlink("real.xliff", path("link.xliff")).unwrap();
+
+    export(&directory, "link.xliff", &[]);
+
+    let read = |name| fs::read_to_string(path(name)).unwrap();
+    assert_eq!(read("real.xliff.source-versions.json"), NO_VERSIONS);
+    assert_eq!(read("link.xliff.source-versions.json"), versions);
+}
+
+#[test]
+fn export_with_a_map_elsewhere_empties_the_map_beside_the_file() {
+    let directory = TempDir::new().unwrap();
+    let path = |name: &str| directory.path().join(name);
+    fs::write(path("Localizable.xcstrings"), INPUT).unwrap();
+    export(&directory, "de.xliff", &[]);
+    let versions = fs::read_to_string(path("de.xliff.source-versions.json")).unwrap();
+
+    export(
+        &directory,
+        "de.xliff",
+        &["--source-versions-output", "map.json"],
+    );
+
+    let read = |name| fs::read_to_string(path(name)).unwrap();
+    assert_eq!(read("de.xliff.source-versions.json"), NO_VERSIONS);
+    assert_eq!(read("map.json"), versions);
+}

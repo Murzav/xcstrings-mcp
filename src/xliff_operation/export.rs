@@ -89,6 +89,7 @@ pub fn save_export_bundle(
     );
     store.check_writable_size(&xml_path, &prepared.xml)?;
     store.check_writable_size(&versions_path, &map)?;
+    empty_other_versions(store, output, &xml_path, &versions_path)?;
     let emptied = replace_xliff(
         store,
         (&xml_path, xml_expected.as_deref()),
@@ -126,6 +127,12 @@ pub fn save_export_xliff(
     let xml_expected = existing_bytes(store, &xml_path)?;
     let versions_expected = existing_bytes(store, &versions_path)?;
     store.check_writable_size(&xml_path, &prepared.xml)?;
+    empty_other_versions(
+        store,
+        output,
+        &xml_path,
+        &store.file_identity(&versions_path)?,
+    )?;
     replace_xliff(
         store,
         (&xml_path, xml_expected.as_deref()),
@@ -133,6 +140,25 @@ pub fn save_export_xliff(
         (&versions_path, versions_expected.as_deref()),
     )
     .map(drop)
+}
+
+/// Empty the maps of earlier exports that stay beside the replaced XLIFF: the new
+/// map may have a path of its own, and `output` may be a link to the XLIFF.
+fn empty_other_versions(
+    store: &dyn FileStore,
+    output: &Path,
+    xml_path: &Path,
+    versions_path: &Path,
+) -> Result<(), XcStringsError> {
+    for beside in [output, xml_path] {
+        let other = store.file_identity(&default_versions_path(beside))?;
+        if other != versions_path
+            && let Some(bytes) = existing_bytes(store, &other)?
+        {
+            store.write_if_matches(&other, Some(&bytes), NO_VERSIONS)?;
+        }
+    }
+    Ok(())
 }
 
 /// A file and the bytes it must still have.
