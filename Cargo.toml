@@ -31,7 +31,6 @@ schemars = { version = "1.0", features = ["indexmap2"] }
 thiserror = "2.0"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-regex = "1.12"
 clap = { version = "4.6", features = ["derive"] }
 clap_complete = "4"
 quick-xml = { version = "0.42", features = ["serialize"] }
@@ -42,6 +41,7 @@ unicode-segmentation = "1.13.3"
 sha2 = "0.11.0"
 
 [dev-dependencies]
+regex = "1.12"
 tempfile = "3.27"
 pretty_assertions = "1.4"
 insta = { version = "1.47", features = ["json"] }
