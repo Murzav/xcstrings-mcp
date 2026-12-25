@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
-## [4.0.0] - 2026-12-24
+## [4.0.0] - 2026-12-25
 
 ### Added
 - `migrate --table NAME` (CLI) and `table` (`import_strings`) migrate one table of a directory, e.g. `InfoPlist`. ([#36](https://github.com/Murzav/xcstrings-mcp/issues/36))
