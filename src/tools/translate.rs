@@ -19,6 +19,7 @@ fn default_true() -> bool {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct SubmitTranslationsParams {
     /// Path to .xcstrings file (optional if already parsed)
     #[serde(default)]
@@ -174,6 +175,9 @@ mod cas_tests;
 
 #[cfg(test)]
 mod source_guard_tests;
+
+#[cfg(test)]
+mod string_set_tests;
 
 fn response(
     guidance: &GuidanceSnapshot,

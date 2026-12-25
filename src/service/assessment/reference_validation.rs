@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::model::xcstrings::{
     Localization,
@@ -7,17 +7,16 @@ use crate::model::xcstrings::{
 };
 
 /// Named substitutions belong to the localization root, including references in
-/// device leaves. Preserve all metadata and reject edits that disconnect it.
+/// device leaves and in the forms of other substitutions. Preserve all metadata
+/// and reject edits that disconnect it or that the compiler refuses.
 pub(crate) fn validate_substitution_references(root: &Localization) -> Result<(), String> {
-    let mut referenced = HashSet::new();
+    // Names each substitution uses; the parent string is `None`.
+    let mut references: BTreeMap<Option<String>, BTreeSet<String>> = BTreeMap::new();
     for leaf in collect_leaves(root).leaves {
-        if leaf
-            .path
-            .iter()
-            .any(|step| matches!(step, LeafStep::Substitution(_)))
-        {
-            continue;
-        }
+        let owner = leaf.path.iter().find_map(|step| match step {
+            LeafStep::Substitution(name) => Some(name.clone()),
+            _ => None,
+        });
         for reference in substitution_references(&leaf.unit.value)? {
             let sub = root
                 .substitutions
@@ -36,17 +35,62 @@ pub(crate) fn validate_substitution_references(root: &Localization) -> Result<()
                     reference.name
                 ));
             }
-            referenced.insert(reference.name);
+            references
+                .entry(owner.clone())
+                .or_default()
+                .insert(reference.name);
         }
     }
-    if let Some(substitutions) = &root.substitutions {
-        for name in substitutions.keys() {
-            if !referenced.contains(name) {
-                return Err(format!(
-                    "substitution '{name}' has no reference in a parent stringUnit"
-                ));
+    let Some(substitutions) = &root.substitutions else {
+        return Ok(());
+    };
+    reject_cycles(&references)?;
+    let mut used = BTreeSet::new();
+    let mut pending = vec![None];
+    while let Some(owner) = pending.pop() {
+        for name in references.get(&owner).into_iter().flatten() {
+            if used.insert(name) {
+                pending.push(Some(name.clone()));
             }
         }
     }
+    if let Some(name) = substitutions.keys().find(|name| !used.contains(*name)) {
+        return Err(format!(
+            "substitution '{name}' has no reference in a parent stringUnit"
+        ));
+    }
     Ok(())
+}
+
+/// Remove substitutions nobody uses until none are left; a rest is a cycle.
+fn reject_cycles(references: &BTreeMap<Option<String>, BTreeSet<String>>) -> Result<(), String> {
+    let mut users: BTreeMap<&str, usize> = BTreeMap::new();
+    for (owner, names) in references {
+        let Some(owner) = owner else { continue };
+        users.entry(owner).or_default();
+        for name in names {
+            *users.entry(name).or_default() += 1;
+        }
+    }
+    let mut unused: Vec<&str> = users
+        .iter()
+        .filter(|(_, count)| **count == 0)
+        .map(|(name, _)| *name)
+        .collect();
+    while let Some(owner) = unused.pop() {
+        users.remove(owner);
+        for name in references.get(&Some(owner.into())).into_iter().flatten() {
+            if let Some(count) = users.get_mut(name.as_str()) {
+                *count -= 1;
+                if *count == 0 {
+                    unused.push(name);
+                }
+            }
+        }
+    }
+    users.keys().next().map_or(Ok(()), |name| {
+        Err(format!(
+            "substitution '{name}' is part of a reference cycle, which never ends"
+        ))
+    })
 }

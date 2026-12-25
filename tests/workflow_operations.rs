@@ -192,7 +192,7 @@ fn synchronization_without_captured_revisions_rejects_before_invalidation() {
     .unwrap_err();
 
     assert!(
-        matches!(error, XcStringsError::InvalidFormat(message) if message == "sync apply requires the preview input revisions")
+        matches!(error, XcStringsError::InvalidFormat(message) if message == "sync apply requires expected: call with dry_run=true, then pass the returned input_revisions as expected")
     );
     assert_eq!(std::fs::read(&path).unwrap(), CATALOG.as_bytes());
     assert!(!sidecar_path(&path).unwrap().exists());
@@ -333,4 +333,55 @@ fn terminology_validation_skips_nontranslatable_keys_but_checks_translatable_tex
     assert_eq!(report.issues[0].code, TerminologyCode::PreferredMissing);
     assert_eq!(report.issues[0].expected, vec!["Speichern"]);
     assert_eq!(serde_json::to_value(&catalog).unwrap(), original);
+}
+
+/// Half a sync would mark the translation for review without a new checkpoint.
+#[test]
+fn read_only_file_stops_a_sync_before_the_first_write() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new().unwrap();
+    let path = std::fs::canonicalize(dir.path())
+        .unwrap()
+        .join("Localizable.xcstrings");
+    std::fs::write(&path, CATALOG).unwrap();
+    let store = FsFileStore::new();
+    let sync_as = |mode, dry_run, expected| {
+        let request = SyncRequest {
+            mode,
+            dry_run,
+            expected,
+        };
+        synchronize(&store, &path, &request)
+    };
+    let sync = |dry_run, expected| sync_as(SyncMode::Review, dry_run, expected);
+    let adopt = |dry_run, expected| sync_as(SyncMode::AdoptExisting, dry_run, expected);
+    let preview = adopt(true, None).unwrap();
+    adopt(false, Some(preview.input_revisions)).unwrap();
+    let changed = std::fs::read_to_string(&path).unwrap();
+    let changed = changed.replace("\"Open\"", "\"Unlock\"");
+    std::fs::write(&path, &changed).unwrap();
+    let sidecar = sidecar_path(&path).unwrap();
+    let checkpoint = std::fs::read(&sidecar).unwrap();
+    let set_mode = |mode| {
+        std::fs::set_permissions(&sidecar, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    set_mode(0o444);
+
+    // A preview writes nothing and must still show what is outdated.
+    let preview = sync(true, None).unwrap();
+    let error = sync(false, Some(preview.input_revisions.clone())).unwrap_err();
+
+    assert!(
+        matches!(&error, XcStringsError::ReadOnlyFile { path } if *path == sidecar),
+        "{error}"
+    );
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), changed);
+    assert_eq!(std::fs::read(&sidecar).unwrap(), checkpoint);
+
+    set_mode(0o644);
+    let applied = sync(false, Some(preview.input_revisions)).unwrap();
+    assert_eq!(
+        (applied.catalog_written, applied.checkpoint_written),
+        (true, true)
+    );
 }

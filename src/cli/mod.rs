@@ -134,6 +134,10 @@ pub enum Command {
         /// Explicit list of .strings/.stringsdict files
         #[arg(long, conflicts_with = "directory", num_args = 1..)]
         files: Vec<PathBuf>,
+        /// Only migrate this table (file name without extension, e.g. Localizable); required when
+        /// --directory holds several tables, because a catalog holds one
+        #[arg(long)]
+        table: Option<String>,
         /// Preview changes without writing
         #[arg(long)]
         dry_run: bool,
@@ -245,15 +249,19 @@ pub fn run(cmd: Command, json: bool, glossary_path: &std::path::Path) -> ExitCod
             output,
             directory,
             files,
+            table,
             dry_run,
             extraction_state,
         } => migrate::run(
-            source_language,
-            output,
-            directory,
-            files,
-            dry_run,
-            extraction_state,
+            migrate::MigrateOptions {
+                source_language,
+                output,
+                directory,
+                files,
+                table,
+                dry_run,
+                extraction_state,
+            },
             json,
         ),
         Command::Merge {

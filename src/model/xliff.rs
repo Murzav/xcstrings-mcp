@@ -48,6 +48,8 @@ pub struct XliffImportReport {
     pub accepted: usize,
     pub accepted_destinations: Vec<XliffDestination>,
     pub rejected: Vec<XliffDiagnostic>,
+    /// Units left out on purpose; unlike `rejected` they do not stop the import.
+    pub skipped: Vec<XliffDiagnostic>,
     pub skipped_scopes: Vec<String>,
     pub missing_targets: usize,
     pub locale: String,
@@ -57,4 +59,19 @@ pub struct XliffImportReport {
 pub struct XliffImportPlan {
     pub candidate: Option<XcStringsFile>,
     pub report: XliffImportReport,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct XliffExport {
+    pub xml: String,
+    pub unit_count: usize,
+    /// Catalog keys with at least one unit in `xml`.
+    pub keys: Vec<String>,
+    pub skipped: Vec<XliffSkippedKey>,
+}
+/// A key that has no lossless XLIFF form and is not in the exported file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct XliffSkippedKey {
+    pub key: String,
+    pub message: String,
 }

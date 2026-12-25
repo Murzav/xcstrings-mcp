@@ -1,6 +1,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::model::translation::TranslationDestination;
 use crate::model::xcstrings::XcStringsFile;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -12,6 +13,7 @@ pub enum ConflictChoice {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ConflictResolution {
     pub conflict_id: String,
     pub choice: ConflictChoice,
@@ -55,6 +57,7 @@ pub struct MergeFingerprints {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ExpectedFingerprints {
     pub base: String,
     pub current: String,
@@ -103,6 +106,10 @@ pub struct MergeReport {
     pub fingerprints: MergeFingerprints,
     pub expected_fingerprints: Option<ExpectedFingerprints>,
     pub auto_applied: AutoApplied,
+    /// Translations set to `needs_review` because the merged source text differs
+    /// from the text they were made for. Provisional while conflicts are unresolved.
+    #[serde(default)]
+    pub invalidated_destinations: Vec<TranslationDestination>,
     pub resolutions_applied: usize,
     pub conflict_total: usize,
     pub unresolved_conflict_total: usize,

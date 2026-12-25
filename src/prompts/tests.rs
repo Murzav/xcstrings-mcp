@@ -192,3 +192,52 @@ fn add_language_without_file_path() {
     assert!(text.contains("zh"));
     assert!(text.contains("Ensure a file is already parsed"));
 }
+
+fn text_of(result: Result<GetPromptResult, rmcp::ErrorData>) -> String {
+    let result = result.unwrap();
+    let ContentBlock::Text(TextContent { ref text, .. }) = result.messages[0].content else {
+        panic!("expected text")
+    };
+    text.clone()
+}
+
+/// The first review-mode sync resets every locale, not only the reviewed one.
+#[test]
+fn review_prompt_asks_the_user_before_the_first_sync() {
+    let text = text_of(
+        make_server().review_translations(Parameters(ReviewTranslationsParams {
+            locale: "fr".into(),
+        })),
+    );
+
+    assert!(text.contains("\"uninitialized\", STOP and ask the user"));
+    assert!(text.contains("resets every existing translation in ALL locales"));
+}
+
+/// Drafts stay in get_untranslated, so repeating offset 0 redoes the same batch.
+#[test]
+fn translate_batch_prompt_advances_by_the_batch_size() {
+    let text = text_of(
+        make_server().translate_batch(Parameters(TranslateBatchParams {
+            locale: "uk".into(),
+            count: Some("35".into()),
+        })),
+    );
+
+    assert!(text.contains("batch_size=35, offset=0"));
+    assert!(text.contains("for the next batch add 35 to offset"));
+}
+
+/// `String(localized: "key \\(x)")` looks up `key %@`, not `key`.
+#[test]
+fn extract_prompt_keeps_arguments_out_of_the_key() {
+    let text = text_of(
+        make_server().extract_strings(Parameters(ExtractStringsParams {
+            file_path: "/app/L.xcstrings".into(),
+            source_language: "en".into(),
+        })),
+    );
+
+    assert!(text.contains(r#"String(localized: "key.name", defaultValue: "Hello \(name)")"#));
+    assert!(text.contains("Never interpolate inside the key"));
+}

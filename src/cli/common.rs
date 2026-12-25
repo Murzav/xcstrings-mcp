@@ -1,11 +1,11 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use xcstrings_mcp::error::XcStringsError;
 use xcstrings_mcp::io::FileStore;
 use xcstrings_mcp::io::fs::FsFileStore;
 use xcstrings_mcp::model::xcstrings::XcStringsFile;
-use xcstrings_mcp::service::{discovery, formatter, parser};
+use xcstrings_mcp::service::{discovery, parser};
 
 pub const EXIT_OK: u8 = 0;
 pub const EXIT_ERROR: u8 = 1;
@@ -64,14 +64,6 @@ pub fn workflow_json(
         serde_json::to_value(snapshot.revisions())?,
     );
     serde_json::to_string_pretty(&value)
-}
-
-/// Format and atomically write an .xcstrings file.
-pub fn save_file(path: &Path, file: &XcStringsFile) -> Result<(), XcStringsError> {
-    let store = FsFileStore::new();
-    let formatted = formatter::format_xcstrings(file)?;
-    store.write(path, &formatted)?;
-    Ok(())
 }
 
 /// Print error to stderr and return error exit code.

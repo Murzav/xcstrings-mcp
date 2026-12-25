@@ -70,6 +70,12 @@ fn print_result(result: &ImportResult, xliff_path: &Path, json: bool) -> ExitCod
                 rejected.unit_id, rejected.code, rejected.message
             );
         }
+        for skipped in &result.report.skipped {
+            eprintln!(
+                "  skipped unit {:?} [{}]: {}",
+                skipped.unit_id, skipped.code, skipped.message
+            );
+        }
         for warning in &result.report.warnings {
             eprintln!(
                 "  key {:?} [{}]: {}",

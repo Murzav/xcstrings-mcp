@@ -1,5 +1,8 @@
-use super::{assessment, submission};
-use crate::model::specifier::{FormatComparison, compare_formats, compare_substitution_fragment};
+use std::collections::HashMap;
+
+use super::submission::{batch, sources::compare_with_source};
+use super::{locale, submission};
+use crate::model::specifier::FormatComparison;
 use crate::model::translation::{CompletedTranslation, RejectedTranslation, ValidationIssue};
 use crate::model::xcstrings::{XcStringsFile, paths::LeafStep};
 
@@ -27,20 +30,27 @@ pub fn validate_translations_detailed(
         .into_iter()
         .map(|value| value.into_iter().collect())
         .collect();
-    let mut report = TranslationValidationReport::default();
+    // Looking for a locale that the catalog does not have reads all of it.
+    let mut spellings = HashMap::new();
+    let mut fitting = Vec::with_capacity(plans.len());
     for plan in plans {
         let request = &translations[plan.index];
-        if let Err(reason) = submission::mutation::validate(file, &plan.leaves) {
-            let code = if reason.contains("substitution metadata") {
-                "missing_substitution_metadata"
-            } else {
-                "invalid_path"
-            };
-            rejected[plan.index].push(submission::reject(request, code, reason));
-            continue;
+        let spelling = spellings
+            .entry(&request.locale)
+            .or_insert_with(|| locale::other_spelling(file, &request.locale));
+        if let Some(spelling) = spelling {
+            let reason = format!(
+                "the catalog spells this locale {spelling:?}; use that code instead of {:?}",
+                request.locale
+            );
+            rejected[plan.index].push(submission::reject(request, "unknown_locale", reason));
+        } else {
+            fitting.push(plan);
         }
-        let formats = validate_translation_formats(file, request);
-        rejected[plan.index].extend(formats.rejected);
+    }
+    let mut report = TranslationValidationReport::default();
+    for (index, formats) in batch::check(file, translations, fitting) {
+        rejected[index].extend(formats.rejected);
         report.warnings.extend(formats.warnings);
         report.format_errors.extend(formats.format_errors);
     }
@@ -59,80 +69,28 @@ pub(crate) fn validate_translation_formats(
 ) -> TranslationValidationReport {
     let mut report = TranslationValidationReport::default();
     let (plans, _) = submission::prepare(file, std::slice::from_ref(request));
-    let Some(entry) = file.strings.get(&request.key) else {
-        return report;
-    };
-    let source = entry
-        .localizations
-        .as_ref()
-        .and_then(|locs| locs.get(&file.source_language));
-    let target = entry
-        .localizations
-        .as_ref()
-        .and_then(|locs| locs.get(&request.locale));
+    let (source, target) = batch::localizations(file, &request.key, &request.locale);
     for plan in plans {
         for (destination, value) in plan.leaves {
             // An explicit blank is an intentional Apple translation, not an absent target.
             if value.is_empty() {
                 continue;
             }
-            let source_value = source
-                .and_then(|node| assessment::source_unit(node, &destination.path))
-                .or_else(|| {
-                    target.and_then(|node| assessment::source_unit(node, &destination.path))
-                })
-                .map_or(request.key.as_str(), |unit| unit.value.as_str());
-            let mut comparison = FormatComparison::default();
-            submission::formats::check_references(
-                &mut comparison,
+            let comparison = compare_with_source(
                 source,
                 target,
+                target,
+                &request.key,
                 &destination.path,
-                source_value,
                 &value,
             );
-            if comparison.errors.is_empty() {
-                comparison = if destination
-                    .path
-                    .iter()
-                    .any(|step| matches!(step, LeafStep::Substitution(_)))
-                {
-                    compare_substitution_fragment(source_value, &value)
-                } else {
-                    let expanded = submission::formats::expand_references(
-                        source,
-                        target,
-                        &destination.path,
-                        source_value,
-                    )
-                    .and_then(|expanded_source| {
-                        submission::formats::expand_references(
-                            target,
-                            source,
-                            &destination.path,
-                            &value,
-                        )
-                        .map(|expanded_target| (expanded_source, expanded_target))
-                    });
-                    match expanded {
-                        Ok((source, target)) => compare_formats(&source, &target),
-                        Err(message) => FormatComparison {
-                            errors: vec![crate::model::specifier::FormatComparisonIssue {
-                                code: "substitution_reference_mismatch",
-                                message,
-                            }],
-                            ..Default::default()
-                        },
-                    }
-                };
-            }
             append_comparison(&mut report, request, &destination.path, comparison);
         }
     }
     report
 }
 
-fn append_comparison(
+pub(crate) fn append_comparison(
     report: &mut TranslationValidationReport,
     request: &CompletedTranslation,
     path: &[LeafStep],

@@ -7,6 +7,33 @@ use crate::model::xcstrings::XcStringsFile;
 use crate::model::xcstrings::{Localization, StringUnit, TranslationState};
 use crate::service::assessment;
 
+/// Whether `locale` is the source language or occurs in any entry.
+pub fn contains_locale(file: &XcStringsFile, locale: &str) -> bool {
+    locale == file.source_language
+        || file.strings.values().any(|entry| {
+            entry
+                .localizations
+                .as_ref()
+                .is_some_and(|locales| locales.contains_key(locale))
+        })
+}
+
+/// The spelling the catalog has for `locale`, if it differs from it only by case.
+pub(crate) fn other_spelling<'a>(file: &'a XcStringsFile, locale: &str) -> Option<&'a str> {
+    if contains_locale(file, locale) {
+        return None;
+    }
+    let texts = file
+        .strings
+        .values()
+        .filter_map(|entry| entry.localizations.as_ref());
+    texts
+        .flat_map(|texts| texts.keys())
+        .chain([&file.source_language])
+        .find(|spelling| spelling.eq_ignore_ascii_case(locale))
+        .map(String::as_str)
+}
+
 /// List all locales found across all entries with translation statistics.
 pub fn list_locales(file: &XcStringsFile) -> Vec<LocaleInfo> {
     let mut all_locales = BTreeSet::new();
@@ -50,14 +77,21 @@ pub fn add_locale(file: &mut XcStringsFile, locale: &str) -> Result<usize, XcStr
     if locale.is_empty() {
         return Err(XcStringsError::InvalidFormat("locale is empty".into()));
     }
-
-    // Check if locale already exists in any entry
-    for entry in file.strings.values() {
-        if let Some(locs) = &entry.localizations
-            && locs.contains_key(locale)
-        {
-            return Err(XcStringsError::LocaleAlreadyExists(locale.into()));
-        }
+    // The source language may be in no entry, but blank texts for it would
+    // replace the keys that serve as source text.
+    if contains_locale(file, locale) {
+        return Err(XcStringsError::LocaleAlreadyExists(locale.into()));
+    }
+    // Language tags ignore case: `pt-br` beside `pt-BR` would be the same language twice.
+    let existing = file
+        .strings
+        .values()
+        .filter_map(|entry| entry.localizations.as_ref())
+        .flat_map(|locales| locales.keys())
+        .chain([&file.source_language])
+        .find(|existing| existing.eq_ignore_ascii_case(locale));
+    if let Some(existing) = existing {
+        return Err(XcStringsError::LocaleAlreadyExists(existing.clone()));
     }
 
     // Prepare every shape before mutating, so unsupported entries cannot leave a partial locale.
@@ -392,5 +426,16 @@ mod tests {
         let locs = file.strings["key1"].localizations.as_ref().unwrap();
         let keys: Vec<&String> = locs.keys().collect();
         assert_eq!(keys, vec!["en", "fr"]);
+    }
+
+    /// Without explicit source texts the language is in no entry, yet it exists.
+    #[test]
+    fn add_locale_refuses_the_source_language_without_localizations() {
+        let mut file = make_file(IndexMap::from([("open".to_string(), make_entry(&[]))]));
+
+        let error = add_locale(&mut file, "en").unwrap_err();
+
+        assert!(matches!(error, XcStringsError::LocaleAlreadyExists(locale) if locale == "en"));
+        assert!(file.strings["open"].localizations.is_none());
     }
 }

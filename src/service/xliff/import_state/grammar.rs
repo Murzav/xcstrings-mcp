@@ -224,9 +224,13 @@ impl ImportState {
                 unit.phase = UnitPhase::AfterTarget;
                 unit.target = Some(String::new());
             }
-            UnitPhase::AfterTarget | UnitPhase::Tail | UnitPhase::Extensions => {
+            // Translation tools write <note> first although the schema puts
+            // <target> before it; the pair stays unambiguous either way.
+            UnitPhase::Tail => unit.target = Some(String::new()),
+            UnitPhase::AfterTarget | UnitPhase::Extensions => {
                 return Err(parse_error(
-                    "element <target> must appear before metadata inside <trans-unit>".to_string(),
+                    "element <target> must appear before extensions inside <trans-unit>"
+                        .to_string(),
                 ));
             }
         }

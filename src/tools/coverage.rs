@@ -9,6 +9,7 @@ use crate::tools::FileCache;
 use crate::tools::workflow::{read_result, resolve_read_snapshot};
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct GetCoverageParams {
     /// Path to .xcstrings file (optional if already parsed)
     #[serde(default)]
@@ -27,6 +28,7 @@ pub(crate) async fn handle_get_coverage(
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct ValidateFileParams {
     /// Path to .xcstrings file (optional if already parsed)
     #[serde(default)]

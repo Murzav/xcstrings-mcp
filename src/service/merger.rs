@@ -1,6 +1,7 @@
-use super::submission;
+use super::submission::{self, PlannedRequest};
 use crate::model::translation::{CompletedTranslation, SubmitResult};
 use crate::model::xcstrings::XcStringsFile;
+use indexmap::IndexMap;
 
 /// Merge prevalidated requests with destination-level overlap checks.
 pub fn merge_translations(
@@ -12,33 +13,55 @@ pub fn merge_translations(
         rejected: rejected.into_iter().flatten().collect(),
         ..Default::default()
     };
+    let mut groups: IndexMap<(&str, &str), Vec<PlannedRequest>> = IndexMap::new();
     for plan in plans {
-        match submission::mutation::apply(file, &plan.leaves) {
+        let request = &translations[plan.index];
+        let group = groups.entry((&request.key, &request.locale));
+        group.or_default().push(plan);
+    }
+    // A text and the substitution it names may be valid only together.
+    let mut outcomes: Vec<_> = groups
+        .into_values()
+        .flat_map(|group| apply_group(file, group))
+        .collect();
+    outcomes.sort_by_key(|(plan, _)| plan.index);
+    for (plan, outcome) in outcomes {
+        let request = &translations[plan.index];
+        match outcome {
             Ok(()) => {
                 result.accepted += 1;
-                result
-                    .accepted_keys
-                    .push(translations[plan.index].key.clone());
-                result
-                    .accepted_destinations
-                    .extend(plan.leaves.into_iter().map(|(destination, _)| destination));
+                result.accepted_keys.push(request.key.clone());
+                let destinations = plan.leaves.into_iter().map(|(destination, _)| destination);
+                result.accepted_destinations.extend(destinations);
             }
-            Err(reason) => result.rejected.push(submission::reject(
-                &translations[plan.index],
-                "invalid_path",
-                reason,
-            )),
+            Err(reason) => {
+                let rejected = submission::reject(request, "invalid_path", reason);
+                result.rejected.push(rejected);
+            }
         }
     }
     result
+}
+
+fn apply_group(
+    file: &mut XcStringsFile,
+    group: Vec<PlannedRequest>,
+) -> Vec<(PlannedRequest, Result<(), String>)> {
+    let leaves: Vec<_> = group.iter().flat_map(|plan| plan.leaves.clone()).collect();
+    if submission::mutation::apply(file, &leaves).is_ok() {
+        return group.into_iter().map(|plan| (plan, Ok(()))).collect();
+    }
+    let alone = |plan: PlannedRequest| {
+        let outcome = submission::mutation::apply(file, &plan.leaves);
+        (plan, outcome)
+    };
+    group.into_iter().map(alone).collect()
 }
 
 #[cfg(test)]
 mod tests {
     use crate::model::xcstrings::{Localization, OrderedMap, TranslationState};
     use std::collections::BTreeMap;
-
-    use indexmap::IndexMap;
 
     use super::*;
     use crate::model::xcstrings::StringUnit;

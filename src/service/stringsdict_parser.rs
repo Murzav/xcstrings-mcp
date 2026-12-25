@@ -2,10 +2,12 @@ use std::collections::BTreeMap;
 
 use indexmap::IndexMap;
 use quick_xml::Reader;
-use quick_xml::escape::resolve_xml_entity;
 use quick_xml::events::Event;
 
 use crate::error::XcStringsError;
+
+mod plist;
+use plist::{SignificantEvent, enter_value, read_next_significant_event, read_text_content};
 
 /// A single entry from a `.stringsdict` file, representing a pluralized string.
 #[derive(Debug)]
@@ -42,7 +44,7 @@ const PLURAL_FORMS: &[&str] = &["zero", "one", "two", "few", "many", "other"];
 /// Entries using unsupported rule types (`NSStringDeviceSpecificRuleType`,
 /// `NSStringVariableWidthRuleType`) are collected in `ParsedStringsdict::skipped_keys`.
 pub fn parse_stringsdict(content: &str) -> Result<ParsedStringsdict, XcStringsError> {
-    let mut reader = Reader::from_str(content);
+    let mut reader = plist::reader(content);
 
     // Navigate to root <dict> inside <plist>
     let mut found_plist = false;
@@ -72,11 +74,14 @@ pub fn parse_stringsdict(content: &str) -> Result<ParsedStringsdict, XcStringsEr
         match read_next_significant_event(&mut reader)? {
             SignificantEvent::Key(entry_key) => {
                 // Expect a <dict> for this entry
-                skip_to_start_tag(&mut reader, "dict")?;
-                if let Some(entry) = parse_entry(&mut reader, &entry_key)? {
-                    entries.push(entry);
+                let entry = if enter_value(&mut reader, "dict")? {
+                    parse_entry(&mut reader, &entry_key)?
                 } else {
-                    skipped_keys.push(entry_key);
+                    None
+                };
+                match entry {
+                    Some(entry) => entries.push(entry),
+                    None => skipped_keys.push(entry_key),
                 }
             }
             SignificantEvent::EndTag => break, // </dict> — end of root dict
@@ -88,81 +93,6 @@ pub fn parse_stringsdict(content: &str) -> Result<ParsedStringsdict, XcStringsEr
         entries,
         skipped_keys,
     })
-}
-
-/// Events we care about when iterating dict contents.
-enum SignificantEvent {
-    Key(String),
-    EndTag,
-    Eof,
-}
-
-fn read_next_significant_event(
-    reader: &mut Reader<&[u8]>,
-) -> Result<SignificantEvent, XcStringsError> {
-    loop {
-        match reader.read_event() {
-            Ok(Event::Start(ref e)) if e.name().as_ref() == "key" => {
-                let text = read_text_content(reader)?;
-                return Ok(SignificantEvent::Key(text));
-            }
-            Ok(Event::End(_)) => return Ok(SignificantEvent::EndTag),
-            Ok(Event::Eof) => return Ok(SignificantEvent::Eof),
-            Err(e) => return Err(XcStringsError::StringsdictParse(e.to_string())),
-            _ => {}
-        }
-    }
-}
-
-/// Read text content until the closing tag.
-fn read_text_content(reader: &mut Reader<&[u8]>) -> Result<String, XcStringsError> {
-    let mut text = String::new();
-    loop {
-        match reader.read_event() {
-            Ok(Event::Text(ref e)) => {
-                text.push_str(e.as_ref());
-            }
-            Ok(Event::GeneralRef(ref e)) => {
-                let name = e.as_ref();
-                if let Some(resolved) = resolve_xml_entity(name) {
-                    text.push_str(resolved);
-                } else if let Ok(Some(ch)) = e.resolve_char_ref() {
-                    text.push(ch);
-                } else {
-                    return Err(XcStringsError::StringsdictParse(format!(
-                        "unknown XML entity: &{name};"
-                    )));
-                }
-            }
-            Ok(Event::CData(ref e)) => {
-                text.push_str(e.as_ref());
-            }
-            Ok(Event::End(_)) => return Ok(text),
-            Ok(Event::Eof) => {
-                return Err(XcStringsError::StringsdictParse(
-                    "unexpected EOF in text content".into(),
-                ));
-            }
-            Err(e) => return Err(XcStringsError::StringsdictParse(e.to_string())),
-            _ => {}
-        }
-    }
-}
-
-/// Skip events until we find a `<start>` tag with the given name.
-fn skip_to_start_tag(reader: &mut Reader<&[u8]>, tag_name: &str) -> Result<(), XcStringsError> {
-    loop {
-        match reader.read_event() {
-            Ok(Event::Start(ref e)) if e.name().as_ref() == tag_name => return Ok(()),
-            Ok(Event::Eof) => {
-                return Err(XcStringsError::StringsdictParse(format!(
-                    "unexpected EOF waiting for <{tag_name}>"
-                )));
-            }
-            Err(e) => return Err(XcStringsError::StringsdictParse(e.to_string())),
-            _ => {}
-        }
-    }
 }
 
 /// Parse a single entry dict. Returns `None` if the entry should be skipped
@@ -180,13 +110,15 @@ fn parse_entry(
         match read_next_significant_event(reader)? {
             SignificantEvent::Key(k) if k == "NSStringLocalizedFormatKey" => {
                 // Next element should be <string>
-                skip_to_start_tag(reader, "string")?;
-                format_key = read_text_content(reader)?;
+                if enter_value(reader, "string")? {
+                    format_key = read_text_content(reader)?;
+                }
             }
             SignificantEvent::Key(var_name) => {
                 // Should be a variable dict
-                skip_to_start_tag(reader, "dict")?;
-                if let Some(var) = parse_variable_dict(reader)? {
+                if enter_value(reader, "dict")?
+                    && let Some(var) = parse_variable_dict(reader)?
+                {
                     has_plural_variable = true;
                     variables.insert(var_name, var);
                 }
@@ -226,12 +158,16 @@ fn parse_variable_dict(
     let mut spec_type = String::new();
     let mut format_specifier = String::new();
     let mut forms = BTreeMap::new();
+    let mut not_strings = Vec::new();
 
     loop {
         match read_next_significant_event(reader)? {
             SignificantEvent::Key(k) => {
-                // All values here are <string> elements
-                skip_to_start_tag(reader, "string")?;
+                // Rules other than plurals may nest a dict here; it is not a form.
+                if !enter_value(reader, "string")? {
+                    not_strings.push(k);
+                    continue;
+                }
                 let value = read_text_content(reader)?;
 
                 match k.as_str() {
@@ -254,6 +190,15 @@ fn parse_variable_dict(
 
     if spec_type != "NSStringPluralRuleType" {
         return Ok(None);
+    }
+
+    if let Some(form) = not_strings
+        .iter()
+        .find(|key| PLURAL_FORMS.contains(&key.as_str()))
+    {
+        return Err(XcStringsError::StringsdictParse(format!(
+            "plural form '{form}' is not a string"
+        )));
     }
 
     if format_specifier.is_empty() {
@@ -498,3 +443,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod value_tests;

@@ -39,32 +39,28 @@ fn export_bundle_keeps_map_and_xml_from_the_same_snapshot() {
     );
 }
 #[test]
-fn export_second_output_conflict_reports_committed_map_without_false_xml_success() {
+fn export_conflict_on_the_xliff_writes_no_version_map() {
     let mut store = Store::new();
     store.xml_conflict = true;
     let snapshot = store.snapshot();
     let prepared = prepare_export(&snapshot, "de", "Catalog.xcstrings", false).unwrap();
-    let report = save_export_bundle(
+    let error = save_export_bundle(
         &store,
         &snapshot,
         &prepared,
         Path::new("/test/de.xliff"),
         None,
     )
-    .unwrap();
-    assert!(!report.xml_written);
-    assert!(report.source_versions_written);
+    .unwrap_err();
     assert!(
-        report
-            .phase_error
-            .unwrap()
-            .contains("source-version map committed, but XML output was not written")
+        matches!(error, XcStringsError::ConditionalWriteConflict { .. }),
+        "{error}"
     );
     assert_eq!(
         store.read(Path::new("/test/de.xliff")).unwrap(),
         "external XML edit"
     );
-    assert!(store.exists(Path::new("/test/de.xliff.source-versions.json")));
+    assert!(!store.exists(Path::new("/test/de.xliff.source-versions.json")));
     assert_eq!(store.read(Path::new(PATH)).unwrap(), CATALOG);
 }
 #[test]

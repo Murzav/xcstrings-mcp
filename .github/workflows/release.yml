@@ -149,7 +149,7 @@ jobs:
         id: sha
         run: |
           for target in aarch64-apple-darwin x86_64-apple-darwin x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do
-            curl -sL "https://github.com/Murzav/xcstrings-mcp/releases/download/${GITHUB_REF_NAME}/xcstrings-mcp-${target}.tar.gz" -o "${target}.tar.gz"
+            curl -fsSL "https://github.com/Murzav/xcstrings-mcp/releases/download/${GITHUB_REF_NAME}/xcstrings-mcp-${target}.tar.gz" -o "${target}.tar.gz"
             sha=$(sha256sum "${target}.tar.gz" | cut -d' ' -f1)
             key=$(echo "${target}" | tr '-' '_')
             echo "${key}=${sha}" >> "$GITHUB_OUTPUT"

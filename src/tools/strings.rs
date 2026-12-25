@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -6,19 +6,20 @@ use tokio::sync::Mutex;
 
 use crate::error::XcStringsError;
 use crate::io::FileStore;
-use crate::model::xcstrings::{MigrationExtractionState, OrderedMap};
-use crate::service::migrate::{self, LocaleImportStats, ParsedLocaleData};
-use crate::service::strings_parser::{
-    DiscoveredStringsFile, StringsFileType, decode_strings_content, discover_strings_files,
-    extract_locale_from_path, parse_strings,
+use crate::model::xcstrings::MigrationExtractionState;
+use crate::service::migrate::{
+    self, FileSelection, LocaleImportStats, parse_sources, select_tables,
 };
-use crate::service::stringsdict_parser::parse_stringsdict;
+use crate::service::strings_parser::{
+    DiscoveredStringsFile, StringsFileType, extract_locale_from_path, legacy_files,
+};
 
-use crate::service::{formatter, parser};
-use crate::tools::parse::CachedFile;
+use crate::tools::edit::refresh_cache;
 use crate::tools::{FileCache, mcp_log};
+use crate::workflow_operation::edit::{read_optional_catalog, replace_catalog};
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct ImportStringsParams {
     /// Paths to .strings/.stringsdict files (one per locale).
     /// Mutually exclusive with `directory`.
@@ -28,6 +29,11 @@ pub(crate) struct ImportStringsParams {
     /// Mutually exclusive with `file_paths`.
     #[serde(default)]
     pub directory: Option<String>,
+    /// Only import this table: the file name without extension, e.g.
+    /// "Localizable" or "InfoPlist". Required when `directory` holds several
+    /// tables, because a catalog holds one; run once per table.
+    #[serde(default)]
+    pub table: Option<String>,
     /// Source language code (e.g., "en")
     pub source_language: String,
     /// Output .xcstrings file path
@@ -82,8 +88,7 @@ pub(crate) async fn handle_import_strings(
 
     // 2. Resolve files
     let discovered: Vec<DiscoveredStringsFile> = if let Some(dir) = &params.directory {
-        let dir_path = PathBuf::from(dir);
-        discover_strings_files(&dir_path)?
+        legacy_files(store.lproj_files(Path::new(dir))?)
     } else {
         // has_paths is true, so file_paths is Some with non-empty vec
         let paths = params.file_paths.as_deref().unwrap_or_default();
@@ -122,56 +127,30 @@ pub(crate) async fn handle_import_strings(
         ));
     }
 
+    let selection = if has_dir {
+        FileSelection::Scanned
+    } else {
+        FileSelection::Explicit
+    };
+    let selected = select_tables(discovered, params.table.as_deref(), selection)?;
+    let discovered = selected.files;
+
     mcp_log(&format!("Found {} files to import", discovered.len()));
 
     // 3. Read, decode, and parse each file; group by locale
-    let mut locale_data: OrderedMap<String, ParsedLocaleData> = OrderedMap::new();
-    let mut warnings: Vec<String> = Vec::new();
-
-    for file_info in &discovered {
-        let raw = store.read_bytes(&file_info.path)?;
-        let entry = locale_data
-            .entry(file_info.locale.clone())
-            .or_insert_with(|| ParsedLocaleData {
-                strings: Vec::new(),
-                stringsdict: Vec::new(),
-            });
-
-        match file_info.file_type {
-            StringsFileType::Strings => {
-                let content = decode_strings_content(&raw)?;
-                let parsed = parse_strings(&content)?;
-                entry.strings.extend(parsed);
-            }
-            StringsFileType::Stringsdict => {
-                let content = String::from_utf8(raw)
-                    .map_err(|e| XcStringsError::StringsdictParse(format!("invalid UTF-8: {e}")))?;
-                let parsed = parse_stringsdict(&content)?;
-                if !parsed.skipped_keys.is_empty() {
-                    warnings.push(format!(
-                        "{} keys skipped (unsupported rule types): {}",
-                        parsed.skipped_keys.len(),
-                        parsed.skipped_keys.join(", ")
-                    ));
-                }
-                entry.stringsdict.extend(parsed.entries);
-            }
-        }
-    }
+    let sources = parse_sources(&discovered, |path| store.read_bytes(path))?;
+    let mut warnings: Vec<String> = selected.warning.into_iter().collect();
+    warnings.extend(sources.warnings);
 
     // 4. Handle existing file merge mode setup
-    let existing = if store.exists(&output_path) {
-        let existing_raw = store.read(&output_path)?;
-        Some(parser::parse(&existing_raw)?)
-    } else {
-        None
-    };
+    let _write_guard = write_lock.lock().await;
+    let output = read_optional_catalog(store, &output_path)?;
 
     // 5. Build xcstrings from legacy data
     let result = migrate::build_xcstrings_from_legacy_with_state(
         &params.source_language,
-        &locale_data,
-        existing,
+        &sources.locales,
+        output.catalog,
         params.extraction_state,
     )?;
 
@@ -200,22 +179,14 @@ pub(crate) async fn handle_import_strings(
     }
 
     // 7. Write
-    let _write_guard = write_lock.lock().await;
-    let formatted = formatter::format_xcstrings(&xcstrings_file)?;
-    store.write(&output_path, &formatted)?;
-
-    // Update cache
-    let mtime = store.modified_time(&output_path)?;
+    replace_catalog(
+        store,
+        &output_path,
+        output.bytes.as_deref(),
+        &xcstrings_file,
+    )?;
     let identity = store.file_identity(&output_path)?;
-    let mut guard = cache.lock().await;
-    guard.insert(
-        identity,
-        CachedFile {
-            path: output_path,
-            content: xcstrings_file,
-            modified: mtime,
-        },
-    );
+    refresh_cache(store, cache, &identity, &output_path, xcstrings_file).await;
 
     mcp_log(&format!(
         "Imported {total_keys} keys ({plural_keys} plural)"
@@ -267,6 +238,7 @@ mod tests {
         let params = ImportStringsParams {
             file_paths: Some(vec!["/proj/en.lproj/Localizable.strings".to_string()]),
             directory: None,
+            table: None,
             source_language: "en".to_string(),
             output_path: "/proj/Localizable.xcstrings".to_string(),
             dry_run: false,
@@ -302,6 +274,7 @@ mod tests {
                 "/proj/es.lproj/Localizable.strings".to_string(),
             ]),
             directory: None,
+            table: None,
             source_language: "en".to_string(),
             output_path: "/proj/Localizable.xcstrings".to_string(),
             dry_run: false,
@@ -331,6 +304,7 @@ mod tests {
         let params = ImportStringsParams {
             file_paths: Some(vec!["/proj/en.lproj/Localizable.stringsdict".to_string()]),
             directory: None,
+            table: None,
             source_language: "en".to_string(),
             output_path: "/proj/Localizable.xcstrings".to_string(),
             dry_run: false,
@@ -360,6 +334,7 @@ mod tests {
         let params = ImportStringsParams {
             file_paths: Some(vec!["/proj/en.lproj/Localizable.stringsdict".to_string()]),
             directory: None,
+            table: None,
             source_language: "en".to_string(),
             output_path: "/proj/Localizable.xcstrings".to_string(),
             dry_run: false,
@@ -392,6 +367,7 @@ mod tests {
                 "/proj/en.lproj/Localizable.stringsdict".to_string(),
             ]),
             directory: None,
+            table: None,
             source_language: "en".to_string(),
             output_path: "/proj/Localizable.xcstrings".to_string(),
             dry_run: false,
@@ -417,6 +393,7 @@ mod tests {
         let params = ImportStringsParams {
             file_paths: Some(vec!["/proj/en.lproj/Localizable.strings".to_string()]),
             directory: None,
+            table: None,
             source_language: "en".to_string(),
             output_path: "/proj/Localizable.xcstrings".to_string(),
             dry_run: true,
@@ -444,6 +421,7 @@ mod tests {
         let params = ImportStringsParams {
             file_paths: Some(vec!["/proj/en.lproj/Localizable.strings".to_string()]),
             directory: None,
+            table: None,
             source_language: "en".to_string(),
             output_path: "/proj/output.json".to_string(),
             dry_run: false,
@@ -464,6 +442,7 @@ mod tests {
         let params = ImportStringsParams {
             file_paths: Some(vec!["/proj/es.lproj/Localizable.strings".to_string()]),
             directory: None,
+            table: None,
             source_language: "en".to_string(),
             output_path: "/proj/Localizable.xcstrings".to_string(),
             dry_run: false,
@@ -507,6 +486,7 @@ mod tests {
         let params = ImportStringsParams {
             file_paths: Some(vec!["/proj/en.lproj/Localizable.strings".to_string()]),
             directory: None,
+            table: None,
             source_language: "en".to_string(),
             output_path: "/proj/Localizable.xcstrings".to_string(),
             dry_run: false,
@@ -525,9 +505,11 @@ mod tests {
         // New keys should be added
         assert!(content.contains("common.ok"));
 
-        // Total keys should include both existing and new
-        let total = result["total_keys"].as_u64().unwrap();
-        assert!(total > 1); // existing.key + imported keys
+        // Only imported keys count, not existing.key (#38)
+        let catalog: serde_json::Value = serde_json::from_str(&content).unwrap();
+        let written = catalog["strings"].as_object().unwrap().len();
+        assert!(written > 1);
+        assert_eq!(result["total_keys"], written - 1);
     }
 
     #[tokio::test]
@@ -539,6 +521,7 @@ mod tests {
         let params = ImportStringsParams {
             file_paths: Some(vec!["some.strings".to_string()]),
             directory: Some("/dir".to_string()),
+            table: None,
             source_language: "en".to_string(),
             output_path: "/out.xcstrings".to_string(),
             dry_run: false,
@@ -568,6 +551,7 @@ mod tests {
                 "/proj/es.lproj/Localizable.strings".to_string(),
             ]),
             directory: None,
+            table: None,
             source_language: "en".to_string(),
             output_path: "/proj/Localizable.xcstrings".to_string(),
             dry_run: false,

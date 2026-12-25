@@ -10,6 +10,7 @@ use crate::{
     },
 };
 use serde_json::{Value, json};
+use std::sync::Arc;
 
 pub(super) fn canonical(value: &Value) -> Value {
     match value {
@@ -52,12 +53,12 @@ pub fn source_snapshot(
         .transpose()?
         .unwrap_or(Value::Null);
     strip_state(&mut source);
-    Ok(SourceSnapshot(canonical(&json!({
+    Ok(SourceSnapshot(Arc::new(canonical(&json!({
         "schema":1,"source_language":file.source_language,"key":key,
         "should_translate":entry.should_translate,"comment":entry.comment,
         "source":source,"root_extra":file.extra,"entry_extra":entry.extra,
         "context":crate::service::context::authored_snapshot(&document.contexts,key)
-    }))))
+    })))))
 }
 fn strip_state(node: &mut Value) {
     if let Some(unit) = node.get_mut("stringUnit").and_then(Value::as_object_mut) {

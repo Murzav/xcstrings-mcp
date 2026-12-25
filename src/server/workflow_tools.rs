@@ -29,7 +29,7 @@ impl XcStringsMcpServer {
 
     #[tool(
         name = "approve_translations",
-        description = "Explicitly approve existing new/needs_review leaves without changing text. Requires current source checkpoint and exact captured source/physical-target versions. Entire batch rejects on any failure. Reusing a token after approval rejects as stale; get a fresh queue before another review. Use dry_run for preview."
+        description = "Mark reviewed drafts as translated without changing text. Requires a checkpoint (sync_source_changes) and, per leaf, key, locale, path, source_version and target_version from get_review_queue. Never approve an item whose value is empty unless the blank is intentional: add_locale creates empty placeholders, and approving one counts it as complete. Any failure rejects the whole batch. To change text, use submit_translations, then fetch the queue again. Use dry_run=true to preview."
     )]
     async fn approve_translations(
         &self,
@@ -49,7 +49,7 @@ impl XcStringsMcpServer {
 
     #[tool(
         name = "sync_source_changes",
-        description = "Preview then synchronize source/context changes: retain target text, mark affected ready leaves needs_review, then checkpoint source snapshots. Apply requires exact input revisions from dry_run. First initialization defaults to review; explicit adopt_existing preserves native states with unknown historical freshness. Inspect catalog_written/checkpoint_written/retry_required: two guarded file writes are not one transaction."
+        description = "Record the current source text and context as the checkpoint that approve_translations requires. Later runs mark translations whose source changed as needs_review; target text is kept. WARNING: the first run with mode=review (default) resets existing translations in ALL locales to needs_review; use mode=adopt_existing to keep their states when the user trusts them. Call with dry_run=true (default), then dry_run=false with expected=<returned input_revisions>. The preview lists every affected leaf and can be very large. If retry_required is true, preview and apply again."
     )]
     async fn sync_source_changes(
         &self,

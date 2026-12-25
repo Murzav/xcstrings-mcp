@@ -142,10 +142,10 @@ fn workflow_document_rejects_duplicate_members_unknown_versions_and_malformed_sn
             .contains("duplicate")
     );
     assert!(
-        workflow::parse_document(r#"{"version":2}"#)
+        workflow::parse_document(r#"{"version":3}"#)
             .unwrap_err()
             .to_string()
-            .contains("version")
+            .contains("unsupported_workflow_version: 3")
     );
     assert!(
         workflow::parse_document(r#"{"version":1,"source_baseline":{"sources":{"k":{}}}}"#)

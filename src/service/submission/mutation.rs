@@ -4,7 +4,7 @@ use crate::model::xcstrings::{
 };
 use crate::service::assessment;
 
-/// Stage one request on a cloned entry; a failure never partially mutates the file.
+/// Stage requests for one key on a cloned entry; a failure never partially mutates the file.
 pub(crate) fn apply(
     file: &mut XcStringsFile,
     leaves: &[(TranslationDestination, String)],
@@ -15,14 +15,7 @@ pub(crate) fn apply(
     Ok(())
 }
 
-pub(crate) fn validate(
-    file: &XcStringsFile,
-    leaves: &[(TranslationDestination, String)],
-) -> Result<(), String> {
-    prepare_entry(file, leaves).map(|_| ())
-}
-
-fn prepare_entry(
+pub(crate) fn prepare_entry(
     file: &XcStringsFile,
     leaves: &[(TranslationDestination, String)],
 ) -> Result<Option<(String, crate::model::xcstrings::StringEntry)>, String> {
@@ -63,7 +56,7 @@ fn prepare_entry(
     for (destination, value) in leaves {
         let node = ensure_node(target, source.as_ref(), &destination.path)?;
         if node.variations.is_some() {
-            return Err("simple target write would flatten an existing variation tree".into());
+            return Err("key has plural/device variations: submit each leaf with its path from get_untranslated, or use plural_forms".into());
         }
         node.set_translation(TranslationState::NeedsReview, value);
     }

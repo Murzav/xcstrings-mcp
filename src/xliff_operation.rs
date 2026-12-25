@@ -5,7 +5,9 @@ use std::{
     path::{Path, PathBuf},
 };
 pub mod export;
-pub use export::{ExportWriteReport, PreparedExport, prepare_export, save_export_bundle};
+pub use export::{
+    ExportWriteReport, PreparedExport, prepare_export, save_export_bundle, save_export_xliff,
+};
 
 use serde::Serialize;
 
@@ -122,7 +124,7 @@ pub fn execute_import(
                     .is_some_and(|unit| assessment::ready(&unit.state));
                 (ready && status.freshness != SourceFreshness::Current).then_some((
                     "source_checkpoint_required",
-                    "ready XLIFF targets require a current source checkpoint",
+                    "ready XLIFF targets require a current source checkpoint: run the sync_source_changes MCP tool (preview, then apply), then import again",
                 ))
             }
         };

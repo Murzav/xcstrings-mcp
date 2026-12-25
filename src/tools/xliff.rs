@@ -9,18 +9,18 @@ use tokio::sync::Mutex;
 
 use crate::error::XcStringsError;
 use crate::io::FileStore;
+use crate::model::xliff::XliffSkippedKey;
 use crate::tools::parse::CachedFile;
 use crate::tools::{FileCache, mcp_log};
 use crate::workflow_operation::CatalogSnapshot;
-use crate::xliff_operation::{
-    ImportOptions, execute_import, prepare_export, resolve_export_destination,
-};
+use crate::xliff_operation::{ImportOptions, execute_import, prepare_export, save_export_xliff};
 
 fn default_true() -> bool {
     true
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct ExportXliffParams {
     /// Path to .xcstrings file (optional if already parsed)
     #[serde(default)]
@@ -43,6 +43,8 @@ struct ExportResult {
     locale: String,
     exported_count: usize,
     source_versions: BTreeMap<String, String>,
+    /// Keys left out of the file because they have no lossless XLIFF form.
+    skipped: Vec<XliffSkippedKey>,
 }
 
 /// Export every supported Apple translation leaf with its exact variation identity.
@@ -76,14 +78,7 @@ pub(crate) async fn handle_export_xliff(
     )?;
     let count = prepared.exported_count;
 
-    let output_path =
-        resolve_export_destination(store, &path, &PathBuf::from(&params.output_path))?;
-    let expected = if store.exists(&output_path) {
-        Some(store.read_bytes(&output_path)?)
-    } else {
-        None
-    };
-    store.write_if_matches(&output_path, expected.as_deref(), &prepared.xml)?;
+    save_export_xliff(store, &snapshot, &prepared, Path::new(&params.output_path))?;
 
     mcp_log(&format!("Exported {count} translation leaves to XLIFF"));
 
@@ -92,11 +87,13 @@ pub(crate) async fn handle_export_xliff(
         locale: params.locale,
         exported_count: count,
         source_versions: prepared.source_versions,
+        skipped: prepared.skipped,
     };
     Ok(serde_json::to_value(result)?)
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct ImportXliffParams {
     /// Path to .xcstrings file (optional if already parsed)
     #[serde(default)]

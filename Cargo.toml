@@ -1,6 +1,6 @@
 [package]
 name = "xcstrings-mcp"
-version = "3.1.0"
+version = "4.0.0"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT OR Apache-2.0"
@@ -9,6 +9,8 @@ repository = "https://github.com/Murzav/xcstrings-mcp"
 keywords = ["mcp", "localization", "ios", "xcstrings", "xcode"]
 categories = ["development-tools", "internationalization"]
 readme = "README.md"
+# crates.io loads the README pictures from the repository.
+exclude = ["assets/"]
 
 [lib]
 name = "xcstrings_mcp"
@@ -21,15 +23,14 @@ path = "src/main.rs"
 [dependencies]
 rmcp = { version = "3.4", features = ["server", "transport-io", "macros"] }
 tokio = { version = "1", features = ["rt", "macros", "io-std"] }
-serde = { version = "1.0", features = ["derive"] }
-serde_json = { version = "1.0", features = ["preserve_order"] }
+serde = { version = "1.0", features = ["derive", "rc"] }
+serde_json = { version = "1.0", features = ["preserve_order", "arbitrary_precision"] }
 indexmap = { version = "2", features = ["serde"] }
 language-tags = "0.3.2"
 schemars = { version = "1.0", features = ["indexmap2"] }
 thiserror = "2.0"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-regex = "1.12"
 clap = { version = "4.6", features = ["derive"] }
 clap_complete = "4"
 quick-xml = { version = "0.42", features = ["serialize"] }
@@ -40,6 +41,7 @@ unicode-segmentation = "1.13.3"
 sha2 = "0.11.0"
 
 [dev-dependencies]
+regex = "1.12"
 tempfile = "3.27"
 pretty_assertions = "1.4"
 insta = { version = "1.47", features = ["json"] }
@@ -48,7 +50,7 @@ tokio-test = "0.4"
 assert_cmd = "2"
 predicates = "3"
 proptest = "1.11"
-jsonschema = { version = "0.63", default-features = false }
+jsonschema = { version = "0.67", default-features = false }
 
 [[bench]]
 name = "parse_benchmark"

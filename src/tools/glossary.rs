@@ -14,6 +14,7 @@ use std::path::Path;
 use tokio::sync::Mutex;
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct GetGlossaryParams {
     pub source_locale: String,
     pub target_locale: String,

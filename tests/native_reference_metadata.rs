@@ -45,11 +45,11 @@ fn existing_target_metadata_cannot_hide_format_type_mismatch() {
 fn target_reference_positions_use_target_metadata_independently() {
     let file = catalog(
         json!({"stringUnit":{"state":"translated","value":"%1$#@N@ %2$#@M@"},"substitutions":{"N":substitution(1,"lld"),"M":substitution(2,"lld")}}),
-        json!({"stringUnit":{"state":"translated","value":"%1$#@M@ %2$#@N@"},"substitutions":{"N":substitution(2,"lld"),"M":substitution(1,"lld")}}),
+        json!({"stringUnit":{"state":"translated","value":"%1$#@first@ %2$#@second@"},"substitutions":{"second":substitution(2,"lld"),"first":substitution(1,"lld")}}),
     );
     let request: CompletedTranslation = serde_json::from_value(workflow_fixture::capture(
         &file,
-        json!({"key":"k","locale":"de","path":[],"value":"%1$#@M@ mit %2$#@N@"}),
+        json!({"key":"k","locale":"de","path":[],"value":"%1$#@first@ mit %2$#@second@"}),
     ))
     .unwrap();
 
@@ -58,4 +58,24 @@ fn target_reference_positions_use_target_metadata_independently() {
 
     assert_eq!(serde_json::to_value(rejected).unwrap(), json!([]));
     assert_eq!(serde_json::to_value(&reports[0].errors).unwrap(), json!([]));
+}
+
+#[test]
+fn shared_substitution_name_must_keep_the_argument_of_the_source() {
+    let file = catalog(
+        json!({"stringUnit":{"state":"translated","value":"%1$#@N@ %2$#@M@"},"substitutions":{"N":substitution(1,"lld"),"M":substitution(2,"lld")}}),
+        json!({"stringUnit":{"state":"translated","value":"%1$#@M@ %2$#@N@"},"substitutions":{"N":substitution(2,"lld"),"M":substitution(1,"lld")}}),
+    );
+
+    let reports = file_validator::validate_file(&file, Some("de"));
+
+    assert_eq!(reports[0].errors.len(), 1);
+    assert_eq!(
+        reports[0].errors[0].issue_type,
+        "substitution_argument_mismatch"
+    );
+    assert_eq!(
+        reports[0].errors[0].message,
+        "substitution 'M' uses argument 1, but the source uses argument 2"
+    );
 }

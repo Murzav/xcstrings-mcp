@@ -1,10 +1,9 @@
 use super::apple_import::Work;
 use crate::model::{
-    specifier::analyze_format,
+    specifier::{analyze_format, substitution_placeholder_ranges},
     xcstrings::{Localization, Substitution, XcStringsFile, paths::LeafStep},
 };
 use std::collections::HashMap;
-use unicode_script::{Script, UnicodeScript};
 
 pub(super) type Metadata = HashMap<(String, Vec<LeafStep>, String), Substitution>;
 pub(super) use crate::model::xcstrings::references::substitution_references as references;
@@ -126,13 +125,8 @@ pub(super) fn gather(file: &XcStringsFile, works: &[Work<'_>]) -> Result<Metadat
             result.insert(key, sub);
         }
     }
-    // Parent-only updates still need the existing templates for placeholder validation.
-    for work in works.iter().filter(|w| {
-        !w.destination
-            .path
-            .iter()
-            .any(|p| matches!(p, LeafStep::Substitution(_)))
-    }) {
+    // Any text can reference substitutions that have no unit of their own.
+    for work in works {
         let entry = &file.strings[&work.destination.key];
         if let Some(locs) = &entry.localizations {
             for locale in [&work.destination.locale, &file.source_language] {
@@ -171,9 +165,13 @@ pub(super) fn export_text(
             .and_then(|s| s.get(name))
             .ok_or("missing substitution metadata")?;
         let (number, spec) = validate_metadata(sub)?;
-        result = replace_arg(&result, &format!("%{number}${spec}"));
-    } else if let Some(subs) = &localization.substitutions {
-        let refs = references(value)?;
+        let argument = format!("%{number}${spec}");
+        for range in substitution_placeholder_ranges(value).into_iter().rev() {
+            result.replace_range(range, &argument);
+        }
+    }
+    if let Some(subs) = &localization.substitutions {
+        let refs = references(&result)?;
         for reference in refs.iter().rev() {
             let sub = subs
                 .get(&reference.name)
@@ -190,38 +188,6 @@ pub(super) fn export_text(
     }
     Ok(result)
 }
-fn replace_arg(text: &str, replacement: &str) -> String {
-    let mut result = String::new();
-    let mut cursor = 0;
-    while let Some(offset) = text[cursor..].find("%arg") {
-        let start = cursor + offset;
-        let end = start + 4;
-        result.push_str(&text[cursor..start]);
-        let escaped = text[..start]
-            .bytes()
-            .rev()
-            .take_while(|b| *b == b'%')
-            .count()
-            % 2
-            == 1;
-        let continues = text[end..].chars().next().is_some_and(|ch| {
-            (ch.is_alphanumeric() || ch == '_')
-                && !matches!(
-                    ch.script(),
-                    Script::Han | Script::Hiragana | Script::Katakana | Script::Hangul
-                )
-        });
-        result.push_str(if escaped || continues {
-            "%arg"
-        } else {
-            replacement
-        });
-        cursor = end;
-    }
-    result.push_str(&text[cursor..]);
-    result
-}
-
 pub(super) fn import_text(work: &Work<'_>, metadata: &Metadata) -> Result<String, String> {
     let mut value = work.unit.target.clone().ok_or("missing target")?;
     if let Some(index) = work
@@ -239,36 +205,27 @@ pub(super) fn import_text(work: &Work<'_>, metadata: &Metadata) -> Result<String
             name.clone(),
         )];
         let (number, spec) = validate_metadata(sub)?;
+        let argument = format!("%{number}${spec}");
         for arg in analyze_format(&value).arguments.iter().rev() {
-            if arg.position == Some(number)
-                && format!(
-                    "{}{}",
-                    arg.length_modifier.as_deref().unwrap_or(""),
-                    arg.conversion
-                ) == spec
-                && arg.flags.is_empty()
-                && arg.width.is_none()
-                && arg.precision.is_none()
-            {
+            if arg.raw == argument {
                 value.replace_range(arg.start..arg.end, "%arg");
             }
         }
-    } else {
-        for reference in references(&value)?.iter().rev() {
-            if let Some(sub) = metadata.get(&(
-                work.destination.key.clone(),
-                Vec::new(),
-                reference.name.clone(),
-            )) {
-                let (position, _) = validate_metadata(sub)?;
-                if reference.position.is_some_and(|n| n != position) {
-                    return Err("substitution position disagrees with metadata".into());
-                }
-                value.replace_range(
-                    reference.start..reference.end,
-                    &format!("%#@{}@", reference.name),
-                );
+    }
+    for reference in references(&value)?.iter().rev() {
+        if let Some(sub) = metadata.get(&(
+            work.destination.key.clone(),
+            Vec::new(),
+            reference.name.clone(),
+        )) {
+            let (position, _) = validate_metadata(sub)?;
+            if reference.position.is_some_and(|n| n != position) {
+                return Err("substitution position disagrees with metadata".into());
             }
+            value.replace_range(
+                reference.start..reference.end,
+                &format!("%#@{}@", reference.name),
+            );
         }
     }
     Ok(value)

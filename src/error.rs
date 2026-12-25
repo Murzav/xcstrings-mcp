@@ -34,7 +34,9 @@ use std::path::PathBuf;
 ///         | XcStringsError::NoActiveFile
 ///         | XcStringsError::InvalidBatchSize(_)
 ///         | XcStringsError::FileTooLarge { .. }
+///         | XcStringsError::WriteTooLarge { .. }
 ///         | XcStringsError::FileLocked { .. }
+///         | XcStringsError::ReadOnlyFile { .. }
 ///         | XcStringsError::ConditionalWriteUnsupported { .. }
 ///         | XcStringsError::ConditionalWriteConflict { .. }
 ///         | XcStringsError::MergeExpectedFingerprintsRequired
@@ -88,14 +90,26 @@ pub enum XcStringsError {
     #[error("file too large: {size_mb}MB (max {max_mb}MB)")]
     FileTooLarge { size_mb: u64, max_mb: u64 },
 
+    #[error(
+        "nothing was written: {path} would be {size_bytes} bytes, over the {max_bytes} byte limit for reading it back; raise XCSTRINGS_MAX_FILE_SIZE_MB to allow it"
+    )]
+    WriteTooLarge {
+        path: PathBuf,
+        size_bytes: u64,
+        max_bytes: u64,
+    },
+
     #[error("file is locked by another process (likely Xcode): {path}")]
     FileLocked { path: PathBuf },
+
+    #[error("file is read-only and was not changed: {path}; make it writable and retry")]
+    ReadOnlyFile { path: PathBuf },
 
     #[error("conditional writes are unsupported by this file store: {path}")]
     ConditionalWriteUnsupported { path: PathBuf },
 
     #[error(
-        "conditional write conflict for {path}: expected_exists={expected_exists}, actual_exists={actual_exists}"
+        "conditional write conflict: {path} changed after it was read and was not overwritten; read it again and retry (expected_exists={expected_exists}, actual_exists={actual_exists})"
     )]
     ConditionalWriteConflict {
         path: PathBuf,

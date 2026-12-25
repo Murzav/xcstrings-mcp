@@ -7,7 +7,7 @@ use tracing::info;
 use crate::error::XcStringsError;
 
 use super::atomic_write::{self, ExpectedContent};
-use super::{FilePrecondition, FileStore};
+use super::{FilePrecondition, FileStore, legacy_files};
 
 pub struct FsFileStore {
     max_file_size: u64,
@@ -26,9 +26,12 @@ impl FsFileStore {
             .and_then(|v| v.parse::<u64>().ok())
             .unwrap_or(50);
 
-        Self {
-            max_file_size: max_mb * 1024 * 1024,
-        }
+        Self::with_max_file_size(max_mb * 1024 * 1024)
+    }
+
+    /// Use a read limit in bytes instead of `XCSTRINGS_MAX_FILE_SIZE_MB`.
+    pub fn with_max_file_size(max_file_size: u64) -> Self {
+        Self { max_file_size }
     }
 
     fn validate_path(&self, path: &Path) -> Result<PathBuf, XcStringsError> {
@@ -181,8 +184,25 @@ impl FileStore for FsFileStore {
         Ok(fs::read(&canonical)?)
     }
 
+    fn check_writable_size(&self, path: &Path, content: &str) -> Result<(), XcStringsError> {
+        let size_bytes = content.len() as u64;
+        if size_bytes > self.max_file_size {
+            return Err(XcStringsError::WriteTooLarge {
+                path: path.to_path_buf(),
+                size_bytes,
+                max_bytes: self.max_file_size,
+            });
+        }
+        Ok(())
+    }
+
+    fn check_replaceable(&self, path: &Path) -> Result<(), XcStringsError> {
+        atomic_write::writable_target_permissions(path).map(drop)
+    }
+
     fn write(&self, path: &Path, content: &str) -> Result<(), XcStringsError> {
         let canonical = self.validate_path(path)?;
+        self.check_writable_size(&canonical, content)?;
         atomic_write::write(&canonical, content, ExpectedContent::Any)?;
 
         info!("wrote {} bytes to {}", content.len(), canonical.display());
@@ -196,6 +216,7 @@ impl FileStore for FsFileStore {
         content: &str,
     ) -> Result<(), XcStringsError> {
         let canonical = self.conditional_identity(path)?;
+        self.check_writable_size(&canonical, content)?;
         atomic_write::write(&canonical, content, ExpectedContent::Exact(expected))?;
         info!(
             "conditionally wrote {} bytes to {}",
@@ -213,6 +234,7 @@ impl FileStore for FsFileStore {
         content: &str,
     ) -> Result<(), XcStringsError> {
         let canonical = self.conditional_identity(path)?;
+        self.check_writable_size(&canonical, content)?;
         let identities = inputs
             .iter()
             .map(|input| self.conditional_identity(input.path))
@@ -226,6 +248,10 @@ impl FileStore for FsFileStore {
             })
             .collect::<Vec<_>>();
         atomic_write::write_guarded(&canonical, content, expected, &guards)
+    }
+
+    fn lproj_files(&self, root: &Path) -> Result<Vec<PathBuf>, XcStringsError> {
+        legacy_files::lproj_files(root)
     }
 
     fn modified_time(&self, path: &Path) -> Result<SystemTime, XcStringsError> {

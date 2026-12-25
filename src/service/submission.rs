@@ -1,12 +1,14 @@
 //! Normalize native requests before validation or mutation.
+pub(crate) mod batch;
 pub(crate) mod formats;
 pub(crate) mod mutation;
+pub(crate) mod sources;
 use crate::model::plural::plural_categories;
 use crate::model::translation::{
     CompletedTranslation, RejectedTranslation, TranslationDestination,
 };
 use crate::model::xcstrings::{
-    XcStringsFile,
+    StringEntry, XcStringsFile,
     paths::{LeafStep, validate_supported_path},
 };
 use std::collections::HashMap;
@@ -110,6 +112,16 @@ fn normalize(
             "cannot submit a translation to the source locale",
         ));
     }
+    if [&file.source_language, &request.locale]
+        .into_iter()
+        .any(|locale| is_string_set(entry, locale))
+    {
+        return Err(reject(
+            request,
+            "unsupported_shape",
+            "key is a String Set (stringSet): String Sets are not supported yet, translate it in Xcode",
+        ));
+    }
     plural_categories(&request.locale)
         .map_err(|error| reject(request, "unknown_locale", error.to_string()))?;
     let paths: Vec<_> = if let Some(path) = &request.path {
@@ -179,6 +191,16 @@ fn normalize(
         ));
     }
     Ok(leaves)
+}
+
+/// The model keeps `stringSet` as unknown data. Apple's compiler refuses it
+/// inside variations, so only the localization root can hold one.
+fn is_string_set(entry: &StringEntry, locale: &str) -> bool {
+    entry
+        .localizations
+        .as_ref()
+        .and_then(|localizations| localizations.get(locale))
+        .is_some_and(|node| node.extra.contains_key("stringSet"))
 }
 
 fn overlapping_paths(left: &[LeafStep], right: &[LeafStep]) -> bool {

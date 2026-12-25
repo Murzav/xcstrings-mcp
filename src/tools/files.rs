@@ -9,6 +9,7 @@ use crate::service::discovery;
 use crate::tools::FileCache;
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct ListFilesParams {}
 
 /// List all cached .xcstrings files with summary info.
@@ -23,6 +24,7 @@ pub(crate) async fn handle_list_files(
 // ── discover_files ──
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct DiscoverFilesParams {
     /// Directory path to search recursively for localization files
     pub directory: String,

@@ -6,7 +6,7 @@ Thank you for your interest in contributing!
 
 ### Prerequisites
 
-- Rust 1.85+ (edition 2024)
+- Rust 1.88+ (edition 2024)
 - [cargo-nextest](https://nexte.st/) for running tests
 
 ### Build
@@ -33,7 +33,7 @@ cargo nextest run <test_name>
 Run this before submitting a PR:
 
 ```sh
-cargo fmt --check && cargo clippy -- -D warnings && cargo nextest run
+cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo nextest run
 ```
 
 ### Cargo.lock
@@ -65,7 +65,7 @@ Layered architecture: `server` -> `tools` -> `service` -> `model`, with `io` inj
 ## PR Requirements
 
 - All tests pass (`cargo nextest run` + `cargo test --doc`)
-- No clippy warnings (`cargo clippy -- -D warnings`)
+- No clippy warnings (`cargo clippy --all-targets -- -D warnings`)
 - Code is formatted (`cargo fmt --check`)
 - New features include tests
-- MSRV: 1.85 (Rust edition 2024)
+- MSRV: 1.88 (Rust edition 2024)

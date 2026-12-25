@@ -95,7 +95,8 @@ fn write_locked(
     let temp_path = stable_temp_path(target)?;
     cleanup_orphan(&temp_path)?;
     compare_expected(target, expected)?;
-    let result = write_and_replace(&temp_path, target, directory, content, replace);
+    let permissions = writable_target_permissions(target)?;
+    let result = write_and_replace(&temp_path, target, directory, content, permissions, replace);
     if result.is_err() {
         let _ = fs::remove_file(&temp_path);
     }
@@ -243,17 +244,54 @@ fn compare_expected(target: &Path, expected: ExpectedContent<'_>) -> Result<(), 
     })
 }
 
+/// Permissions the replacement must keep, or `None` when the target is new.
+///
+/// A rename needs write access to the directory only, so without this check it
+/// would replace a file the user is not allowed to modify.
+pub(super) fn writable_target_permissions(
+    target: &Path,
+) -> Result<Option<fs::Permissions>, XcStringsError> {
+    let permissions = match fs::metadata(target) {
+        Ok(metadata) => metadata.permissions(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    // Root may open a 0444 file for writing; the mode still states the intent.
+    let opened = OpenOptions::new().write(true).open(target);
+    let denied = matches!(
+        &opened,
+        Err(error) if matches!(
+            error.kind(),
+            std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem
+        )
+    );
+    if permissions.readonly() || denied {
+        return Err(XcStringsError::ReadOnlyFile {
+            path: target.to_path_buf(),
+        });
+    }
+    opened?;
+    Ok(Some(permissions))
+}
+
 fn write_and_replace(
     temp_path: &Path,
     target: &Path,
     directory: &Path,
     content: &str,
+    permissions: Option<fs::Permissions>,
     replace: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
 ) -> Result<(), XcStringsError> {
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(temp_path)?;
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    if permissions.is_some() {
+        // Never expose a private catalog through a briefly readable temp file.
+        options.mode(0o600);
+    }
+    let mut file = options.open(temp_path)?;
+    if let Some(permissions) = permissions {
+        file.set_permissions(permissions)?;
+    }
     file.write_all(content.as_bytes())?;
     file.sync_all()?;
     replace(temp_path, target)?;
