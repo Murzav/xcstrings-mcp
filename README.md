@@ -10,6 +10,10 @@ MCP server for iOS/macOS .xcstrings (String Catalog) localization. Parse, transl
 [![License](https://img.shields.io/crates/l/xcstrings-mcp)](LICENSE-MIT)
 [![MCP](https://img.shields.io/badge/MCP-compatible-green)](https://modelcontextprotocol.io)
 
+![The server lists missing German texts, refuses a translation that lost its argument, and marks the drafts complete after a review](assets/demo.gif)
+
+<sub>A scripted conversation; the tool calls and their results are real. Recorded with [`assets/demo.tape`](assets/demo.tape).</sub>
+
 ## Why this exists
 
 `.xcstrings` files are big JSON. Loading one whole into a model burns a noticeable chunk of the context window for almost no reason — most translation work touches a handful of keys at a time. Hand-editing is also fragile: Xcode formats these files in a very specific way (the `" : "` spacing, key order), and a stray reformat shows up as pure diff noise on the next commit. And then there are CLDR plurals, where every locale wants its own subset of `zero/one/two/few/many/other` — easy to miss, painful to debug.
@@ -21,9 +25,9 @@ xcstrings-mcp is a small Rust process that sits between the assistant and the fi
 - 32 MCP tools, 8 prompts, and 12 CLI commands for the full translation lifecycle
 - Batch translation that fits the context window: pull 50–100 keys at a time
 - Recursive Apple plural, device, substitution, and supported chained variations, with typed paths for individual translation leaves
-- Deterministic Foundation format-argument and CLDR plural validation: definite `%d`/`%@`/`%jd` mismatches block (including arguments next to unspaced Han, Hiragana, Katakana, or Hangul text such as `%lld日`), while percent signs in prose such as `85% of` are accepted with explicit warnings; substitution plurals require exact `%arg` placeholders and reject longer Unicode words
+- Format-argument and CLDR plural validation that follows Foundation: lost, swapped or mistyped arguments are refused, also inside plural and substitution forms and next to unspaced Chinese, Japanese or Korean text (`%lld日`)
 - Atomic writes with Xcode's `" : "` colon spacing; known/unknown fields, explicit defaults/nulls, and member order survive edits (BOM stripped on read and never re-emitted)
-- Legacy migration from `.strings` and `.stringsdict` (UTF-8/UTF-16, plural rules, positional specifiers)
+- Legacy migration from `.strings` and `.stringsdict` (UTF-8/UTF-16, plural rules, positional specifiers), one catalog per table
 - Apple XLIFF 1.2 variation IDs, exact file scopes, draft text/state preservation, and all-or-nothing import with stale-write detection; strict XML structure/namespaces and fully unqualified legacy input remain supported
 - Glossary support so terminology stays consistent across locales
 - Conservative ordered three-way catalog merge with stable conflicts, dry-run fingerprints, and compare-and-swap apply
@@ -86,18 +90,21 @@ Add to `~/.codeium/windsurf/mcp_config.json`:
 <details>
 <summary><strong>VS Code + Copilot</strong></summary>
 
-Add to `.vscode/mcp.json`:
+Add to `.mcp.json` in the workspace root:
 ```json
 {
-  "servers": {
+  "mcpServers": {
     "xcstrings-mcp": {
       "type": "stdio",
       "command": "xcstrings-mcp",
-      "args": []
+      "args": [],
+      "tools": ["*"]
     }
   }
 }
 ```
+
+An existing `.vscode/mcp.json` with a `servers` object keeps working until VS Code removes that format ([documentation](https://code.visualstudio.com/docs/agents/reference/mcp-configuration)).
 </details>
 
 <details>
@@ -108,10 +115,8 @@ Add to Zed settings (`settings.json`):
 {
   "context_servers": {
     "xcstrings-mcp": {
-      "command": {
-        "path": "xcstrings-mcp",
-        "args": []
-      }
+      "command": "xcstrings-mcp",
+      "args": []
     }
   }
 }
@@ -121,16 +126,14 @@ Add to Zed settings (`settings.json`):
 <details>
 <summary><strong>OpenAI Codex</strong></summary>
 
-Add to your project's `codex.json` or configure via Codex CLI:
-```json
-{
-  "mcpServers": {
-    "xcstrings-mcp": {
-      "command": "xcstrings-mcp",
-      "args": []
-    }
-  }
-}
+```sh
+codex mcp add xcstrings-mcp -- xcstrings-mcp
+```
+
+This adds the server to `~/.codex/config.toml`:
+```toml
+[mcp_servers.xcstrings-mcp]
+command = "xcstrings-mcp"
 ```
 </details>
 
@@ -144,11 +147,25 @@ transport: stdio
 ```
 </details>
 
-### Upgrading to 3.0
+### Upgrading to 4.0
+
+Upgrade everyone who shares a catalog at the same time: 4.0 writes the `.xcstrings-mcp.json` file in a smaller format that 3.x refuses to use. No manual conversion is needed. These changes can affect scripts and prompts:
+
+- Tools refuse arguments they do not declare. `add_locale` with `dry_run: true` used to ignore the argument and write the file.
+- Migrating a directory with several tables needs `--table` / `table`; run it once per table.
+- `validate` fails for a locale that the catalog does not contain, and reports more translations that break at run time. Some translations that passed before now have errors.
+- `export` writes the keys it can, lists the others in `skipped` and then exits with 2.
+- `total_keys` in a migration report counts the keys that the run added.
+- Conflict IDs of `merge` can differ from 3.x, so repeat saved dry runs.
+
+The [changelog](CHANGELOG.md) has the complete list, the fix for each new validation error, and the changes in the Rust API.
+
+<details>
+<summary><strong>Upgrading from 2.x to 3.0</strong></summary>
 
 Version 3 separates drafting from acceptance. Native `submit_translations` now saves `needs_review`, and every request requires `expected_source_version` copied from the input key's `source_version`. A source or authored-context edit invalidates that token. Read the new source and reconsider the translation after rejection; copying a fresh token onto an old answer defeats the protection.
 
-- Initialize tracking with `sync_source_changes`: preview, then apply with `expected` copied from `input_revisions`. The default `review` mode preserves text and marks existing ready targets for review. Choose `adopt_existing` only when deliberately trusting existing native states; their historical freshness remains unknown.
+- Initialize tracking with `sync_source_changes`: preview, then apply with `expected` copied from `input_revisions`. The default `review` mode preserves text and marks **all existing ready translations** for review. Choose `adopt_existing` only when deliberately trusting existing native states; their historical freshness remains unknown.
 - Review existing drafts with `get_review_queue`, then explicitly call `approve_translations` with exact key/locale/path and captured source/target versions. Approval changes state only. After mutations restart queue pagination at offset zero; subsequent unchanged pages require `expected_queue_version`.
 - `export_xliff` returns the captured `source_versions` map. Pass it as `expected_source_versions` on import. CLI export writes a companion map, and CLI import now requires `--source-versions PATH`. Ready imports require a current checkpoint. Maps bind to the canonical catalog identity, so exporting a copy does not authorize importing into a different catalog.
 - `get_context` now returns a package with `current`, authored facts, variables, terms and neighbors, rather than just a neighbor array. `validate_translations` and CLI `validate --json` return an object: read the previous validation array from `reports`; `terminology`, `tracking`, freshness lists and `input_revisions` are separate fields.
@@ -159,8 +176,10 @@ Keep the new `<catalog>.xcstrings-mcp.json` sidecar with the catalog in version 
 Before initialization, native ready states still count and are labeled untracked. With a current checkpoint, a ready state authored by an external editor is accepted as native readiness, not evidence of MCP approval. Pending-review evidence follows matching target content; it is bounded change context, not a historical event log. An unobserved external ready-to-draft cycle with identical content cannot be distinguished from the prior draft.
 
 Rust callers must populate `CompletedTranslation::expected_source_version` and pass captured maps through `xliff_operation::ImportOptions`. Use `CatalogSnapshot`, guarded operations and `FileStore::write_if_inputs_match` for workflow-aware integration; pure catalog helpers do not perform I/O revision checks. Custom stores default to rejecting guarded writes until they implement the contract. The binary name, stdio configuration, Rust 1.88 minimum and recursive catalog model remain unchanged.
+</details>
 
-### Earlier 2.0 migration
+<details>
+<summary><strong>Upgrading from 1.x to 2.0</strong></summary>
 
 The binary name and stdio MCP configuration are unchanged. Rust applications that embed `XcStringsMcpServer` need Rust 1.88 or newer and a compatible `rmcp` 3.4 dependency:
 
@@ -185,6 +204,7 @@ match error {
     _ => handle_other(),
 }
 ```
+</details>
 
 ## Usage
 
@@ -200,9 +220,19 @@ parse_xcstrings → sync_source_changes → get_untranslated → submit_translat
 get_review_queue → review source/context/text → approve_translations
 ```
 
+The first `sync_source_changes` decides what happens to translations you already have. Its default mode, `review`, sends all of them, in every language, back to `needs_review`. Pass `mode: "adopt_existing"` to keep them as they are.
+
+Commit the `<catalog>.xcstrings-mcp.json` file that it creates together with the catalog. Lock files stay behind after writes; ignore them:
+
+```gitignore
+*.xcstrings-mcp.lock
+```
+
 For projects with multiple `.xcstrings` files, parse each one. The server keeps them all in memory and tracks which is "active". `list_files` shows what's loaded. If the same displayed symlink is retargeted and parsed again, its obsolete canonical identity is evicted so the list contains one current entry.
 
 ## Tools
+
+Every tool carries MCP annotations (`readOnlyHint`, `destructiveHint`), so a client can run reads freely and ask before edits.
 
 | Tool | Description |
 |------|-------------|
@@ -213,16 +243,16 @@ For projects with multiple `.xcstrings` files, parse each one. The server keeps 
 | `get_stale` | Find stale/removed keys; `format_specifiers` excludes percent-in-prose ambiguities |
 | `validate_translations` | File-wide errors/warnings using the same simple, plural, and substitution format rules as submit |
 | `list_locales` | List locales with stats |
-| `add_locale` | Add new locale with empty translations |
+| `add_locale` | Add new locale with empty translations, which an app shows as blank text until they are filled |
 | `remove_locale` | Remove a locale from all entries |
 | `get_plurals` | Extract keys needing plural translation with definite-only `format_specifiers` |
 | `get_review_queue` | Existing drafts, exact versions and previous-source evidence |
 | `approve_translations` | Approve reviewed drafts without changing their text |
-| `sync_source_changes` | Checkpoint sources and persist stale-state invalidation |
+| `sync_source_changes` | Record the current sources; translations of changed sources go back to review |
 | `update_context` | Set/remove authored context with revision guards |
 | `get_context` | Current source, authored context, variables, relevant terms and neighbors |
 | `list_files` | List all cached files with active status |
-| `get_diff` | Compare cached vs on-disk file (added/removed/modified keys) |
+| `get_diff` | Source keys changed on disk since the last read; call it before other tools, which refresh the cache |
 | `get_glossary` | Get translation glossary entries for a locale pair |
 | `update_glossary` | Add or update glossary terms |
 | `export_xliff` | Export supported Apple translation leaves and variation IDs to XLIFF 1.2 |
@@ -236,7 +266,7 @@ For projects with multiple `.xcstrings` files, parse each one. The server keeps 
 | `delete_keys` | Delete localization keys and all their translations |
 | `delete_translations` | Remove translations for specific keys in a locale, resetting to untranslated |
 | `get_key` | Get all translations for a specific key across all locales |
-| `rename_key` | Rename a localization key, preserving all translations |
+| `rename_key` | Rename a localization key, keeping translations, review state and context |
 | `merge_xcstrings` | Three-way semantic merge of complete catalogs with stable conflicts, resolutions, validation delta, and exact-byte CAS apply |
 
 ### Translating Apple variations
@@ -257,6 +287,15 @@ Supported device categories are `iphone`, `ipad`, `mac`, `applewatch`, `appletv`
 
 Coverage requires every required leaf to be `translated` or `machine_translated`. Explicit empty text in either state is complete; missing, `new`, and `needs_review` leaves are incomplete. Required plural categories come from pinned CLDR 48.2.1: for example Ukrainian requires `one/few/many/other`, and French `one/many/other`. These are completeness recommendations, not Xcode's minimum compiler requirements. Successful compilation alone does not prove translation completeness.
 
+Validation refuses text that Foundation would print wrongly or crash on. The usual fixes:
+
+| Error | Fix |
+|-------|-----|
+| `unescaped_percent` | `50 % der` reads an argument in a string that has some: write `50 %% der` |
+| `plural_argument_conflict` | The form leaves the number out: number the others, `One file for %2$@` |
+| `substitution_argument_mismatch` | Give the substitution the `argNum` of the source, or a name the source does not use |
+| `format_specifier_count_mismatch` | Show the same arguments as the source |
+
 ### Context and terminology
 
 `get_context` always includes the current key, even with zero neighbors. Author screen, role, purpose, variable meanings, explicit neighbors and leaf overrides through `update_context`. Set replaces a complete record: read `authored_contexts`, preserve unknown fields, preview the edit, then apply with `expected` from `input_revisions`. Positional arguments and substitution names come from actual format strings; meanings stay unknown unless authored. Neighbor provenance distinguishes explicit relationships, shared screens and the prefix heuristic. Screenshot references are inert metadata; the server does not fetch images or infer UI facts.
@@ -265,15 +304,25 @@ Glossary rules support preferred and forbidden terms, do-not-translate names, ac
 
 ### Apple XLIFF workflow
 
-Export defaults to incomplete leaves; use `untranslated_only: false` (CLI `--all`) for every leaf. `original` sets the exact exported `<file original="…">`; import requires it when several distinct originals exist and reports skipped scopes. It never guesses a catalog from a basename. Dotted substitution names and keys containing `|==|` are resolved in catalog context, not split blindly.
+Importing finished translations needs a source checkpoint, which only the `sync_source_changes` tool creates; the CLI has no command for it.
 
-Preview with `dry_run: true`, inspect `rejected`, `accepted_destinations`, `missing_targets`, and `skipped_scopes`, then apply. A rejected batch or stale write leaves the catalog and cache unchanged. Native unknown metadata survives the import. Draft `new`/`needs-review-*` targets retain text and state; `translated` with `state-qualifier="leveraged-mt"` maps to `machine_translated`. A missing `<target>` does nothing; `<target state="translated"/>` intentionally clears the leaf. Xcode itself may skip drafts, so its behavior differs here.
+Export defaults to incomplete leaves; keys that XLIFF cannot express are listed in `skipped` while the others are written. use `untranslated_only: false` (CLI `--all`) for every leaf. `original` sets the exact exported `<file original="…">`; import requires it when several distinct originals exist and reports skipped scopes. It never guesses a catalog from a basename. Dotted substitution names and keys containing `|==|` are resolved in catalog context, not split blindly.
+
+Preview with `dry_run: true`, inspect `rejected`, `accepted_destinations`, `missing_targets`, and `skipped_scopes`, then apply. A rejected batch or stale write leaves the catalog and cache unchanged. Native unknown metadata survives the import. Draft `new`/`needs-review-*` targets retain text and state; `translated` with `state-qualifier="leveraged-mt"` maps to `machine_translated`. A missing `<target>` does nothing; `<target state="translated"/>` intentionally clears the leaf. Keys marked `shouldTranslate: false` are skipped, and `rejected-*` targets become drafts. Xcode itself may skip drafts, so its behavior differs here.
 
 Apple interoperability has limits. Xcode can ignore changes to a literal key such as `ambiguous|==|plural.one` even without a competing base key, so export rejects literals resembling valid variation IDs. Exact literal imports and native edits remain supported when the destination is unambiguous; ordinary keys such as `varied|==|key` are supported. Substitution names containing `|==|` cannot safely roundtrip through Xcode and fail XLIFF conversion before writes. Xcode can also silently drop newly introduced target-only substitution leaves, so verify changed content after an external import. The importer accepts Xcode’s source-less plural units only when they contain a target and resolve to an existing target plural leaf; source-less simple units remain invalid. XLIFF 2.x and opaque inline placeholder semantics are unsupported; malformed XML, unsupported state mappings, and unsafe shapes are rejected.
 
 ### Merging catalog conflicts
 
 `merge_xcstrings` takes an explicit common ancestor (`base`), the checked-out catalog (`current`), the catalog being merged (`incoming`), and an `output` path. It works on ordered raw JSON: current-side order is retained, incoming-only map entries are appended in incoming order, and future fields survive a clean merge. Known catalog maps are merged recursively, but each `stringUnit` and every unknown subtree is atomic, so the merge never invents a value/state combination or combines future schema it does not understand.
+
+In a git conflict, take the three versions from the index; the conflicted file itself can be the output:
+
+```sh
+git show :1:App/Localizable.xcstrings > /tmp/base.xcstrings
+git show :2:App/Localizable.xcstrings > /tmp/current.xcstrings
+git show :3:App/Localizable.xcstrings > /tmp/incoming.xcstrings
+```
 
 Always start with a dry-run:
 
@@ -287,7 +336,7 @@ merge_xcstrings(
 )
 ```
 
-The report contains raw-byte `sha256:` fingerprints, key counts, automatic current/incoming choices, existing and introduced validation issues, and a paginated conflict list. Resolve each stable conflict ID by selecting only `current`, `incoming`, or `base`. Then call the tool again with `dry_run: false`, the resolutions, and the report's complete `expected_fingerprints` object. Apply refuses unresolved conflicts, newly introduced blocking validation errors, changed inputs, and stale, missing, or unexpectedly created output.
+The report contains raw-byte `sha256:` fingerprints, key counts, automatic current/incoming choices, existing and introduced validation issues, and a paginated conflict list. Resolve each stable conflict ID by selecting only `current`, `incoming`, or `base`. Then call the tool again with `dry_run: false`, the resolutions, and the report's complete `expected_fingerprints` object. Apply refuses unresolved conflicts, newly introduced blocking validation errors, changed inputs, and stale, missing, or unexpectedly created output. `invalidated_destinations` lists the translations that became drafts because the merged source text is not the one they were made for.
 
 The equivalent CLI is machine-readable on stdout. A dry-run with unresolved conflicts still emits the complete JSON report and performs no write, but exits with status 2 so automation cannot mistake it for a conflict-free preview:
 
@@ -409,7 +458,7 @@ xcstrings-mcp export Localizable.xcstrings --locale fr --all --original App/Loca
 xcstrings-mcp import Localizable.xcstrings --xliff fr.xliff --source-versions fr.xliff.source-versions.json --original App/Localizable.xcstrings --dry-run --json
 ```
 
-`--json` is available everywhere for machine-readable output. Mutating commands support `--dry-run`. Validation keeps definite format mismatches and invalid positional arguments blocking, recognizes arguments next to unspaced Han, Hiragana, Katakana, and Hangul text, and rejects `%arg` when it is merely a prefix of a longer Unicode word. XLIFF import reports accepted ambiguous percent sequences in `warnings[]` (and on stderr in human-readable mode).
+`--json` is available everywhere for machine-readable output. Mutating commands support `--dry-run`. Exit codes: 0 for success, 1 for a failure, and 2 when `validate` finds errors or warnings, `export` skips keys, or a `merge` preview has unresolved conflicts. Validation keeps definite format mismatches and invalid positional arguments blocking, recognizes arguments next to unspaced Han, Hiragana, Katakana, and Hangul text, and rejects `%arg` when it is merely a prefix of a longer Unicode word. XLIFF import reports accepted ambiguous percent sequences in `warnings[]` (and on stderr in human-readable mode).
 
 ### CLI Options
 
@@ -421,9 +470,14 @@ xcstrings-mcp --glossary-path ./my-glossary.json
 |------|---------|-------------|
 | `--glossary-path` | `glossary.json` | Path to glossary file for consistent terminology |
 
+| Environment variable | Default | Description |
+|----------------------|---------|-------------|
+| `XCSTRINGS_MAX_FILE_SIZE_MB` | `50` | Largest file to read or write |
+| `RUST_LOG` | – | Log level on stderr, e.g. `debug` |
+
 ## Claude Code Skill
 
-There's a [Claude Code skill](skills/xcstrings-mcp/SKILL.md) shipped with the project that teaches Claude how to drive all 32 tools well. It activates automatically on localization-related requests.
+There's a [Claude Code skill](skills/xcstrings-mcp/SKILL.md) shipped with the project that teaches Claude which tools to use for each job, and what to ask you first. It activates automatically on localization-related requests.
 
 What it actually does for you:
 
@@ -450,14 +504,23 @@ The skill covers full translation, language management, coverage audits, legacy 
 
 ## Performance
 
-The server is event-driven on stdio. The measurements below predate the recursive 2.0 catalog model; use the repository benchmarks to measure the current release on your catalogs.
+Measured as a client sees it, from sending a request to receiving the answer:
 
-| File | Parse | Get untranslated | Validate | RAM |
-|------|-------|-----------------|----------|-----|
-| 968 KB (638 keys × 10 locales) | 0.2 ms | 0.02 ms | 0.04 ms | 7.6 MB |
-| 4.1 MB (2K keys × 10 locales) | 24 ms | 5 ms | 7 ms | 40 MB |
-| 10.3 MB (5K keys × 10 locales) | 60 ms | 11 ms | 23 ms | 49 MB |
-| 56.7 MB (10K keys × 30 locales) | 333 ms | 62 ms | 221 ms | 287 MB |
+| Catalog | Parse, ms | Untranslated, ms | Validate, ms | First sync, ms | Review queue, ms | Submit 50, ms | Peak memory, MB |
+|:--------|----------:|-----------------:|-------------:|---------------:|-----------------:|--------------:|----------------:|
+| 1.1 MB (600 keys × 10 languages) | 30 | 17 | 20 | 99 | 49 | 48 | 82 |
+| 4.4 MB (2,000 × 10) | 103 | 60 | 71 | 301 | 167 | 140 | 265 |
+| 11.1 MB (5,000 × 10) | 260 | 148 | 176 | 740 | 443 | 344 | 618 |
+| 54.7 MB (10,000 × 30) | 1,243 | 646 | 703 | 3,821 | 2,242 | 1,617 | 2,779 |
+
+Version 4.0.0 on an Apple M1 Pro with 16 GB and macOS 27.2, 2026-12-25; medians of 7 runs, 5 for the largest catalog, on generated catalogs. The last one needs a higher `XCSTRINGS_MAX_FILE_SIZE_MB`. Compared with 3.1.0 on the 11.1 MB catalog, the first sync takes 0.7 s instead of 2.8 s, the review queue 0.4 s instead of 1.1 s, and peak memory falls from 1,092 MB to 618 MB. Validation checks more and takes about 11% longer.
+
+To repeat the measurement:
+
+```sh
+cargo build --release
+scripts/benchmark.py target/release/xcstrings-mcp
+```
 
 ## Architecture
 

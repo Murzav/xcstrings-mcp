@@ -9,6 +9,8 @@ repository = "https://github.com/Murzav/xcstrings-mcp"
 keywords = ["mcp", "localization", "ios", "xcstrings", "xcode"]
 categories = ["development-tools", "internationalization"]
 readme = "README.md"
+# crates.io loads the README pictures from the repository.
+exclude = ["assets/"]
 
 [lib]
 name = "xcstrings_mcp"
