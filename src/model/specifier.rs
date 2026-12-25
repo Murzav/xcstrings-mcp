@@ -16,7 +16,7 @@ pub(crate) use form::{
     dropped_argument, form_keeps_arguments, omitted_number, substitution_form_issue,
     unescaped_percent_in_form,
 };
-pub(crate) use leaf::{FormatScope, LeafText, ReferencedForms, compare_leaf_texts};
+pub(crate) use leaf::{FormatScope, LeafText, ReferencedForms, compare_leaf_texts, shown_beside};
 pub use placeholders::substitution_placeholder_ranges;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

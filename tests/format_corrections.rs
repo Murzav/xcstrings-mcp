@@ -181,6 +181,11 @@ fn argument_that_only_some_source_forms_show_must_not_disappear() {
         ["format_specifier_count_mismatch"]
     );
     assert_eq!(codes(source(), unit("%1$lld von %2$lld")), NONE);
+
+    // Argument 3 stands in the source text, so all forms need it.
+    let source = substitution("%#@n@ in %3$lld", "%arg of %2$lld", "%arg of %lld");
+    let target = substitution("%#@n@ in %2$lld", "%arg von %3$lld", "%arg von %lld");
+    assert_eq!(codes(source, target), ["format_specifier_count_mismatch"]);
 }
 
 /// A form that only the translation has was compared with its current text, so

@@ -1,7 +1,7 @@
 //! Check the form of a substitution against everything the source says about its
 //! arguments, whichever names and shapes the source uses.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::comparison::{
     ArgumentType, FormatOccurrence, LogicalFormat, argument_type, unescaped_percent,
@@ -53,25 +53,25 @@ pub(crate) fn substitution_form_issue(
 pub(crate) fn dropped_argument(
     current: &str,
     form: &str,
-    parent: &str,
+    elsewhere: &BTreeSet<u32>,
     number: u32,
     sources: &[LeafText<'_>],
 ) -> Option<FormatComparisonIssue> {
     let scope = FormatScope::Substitution(number);
     let known = KnownArguments::of(sources).types;
-    let (form, parent) = (logical(form, scope)?, logical(parent, FormatScope::Parent)?);
+    let form = logical(form, scope)?;
     let mut dropped = logical(current, scope)?.arguments.into_iter();
     let (position, _) = dropped.find(|(position, kind)| {
         *position != number
             && known.get(position) == Some(kind)
             && !form.arguments.contains_key(position)
-            && !parent.arguments.contains_key(position)
+            && !elsewhere.contains(position)
     })?;
     Some(FormatComparisonIssue {
         code: "format_specifier_count_mismatch",
         message: format!(
-            "format specifier count mismatch: this form showed argument {position}, and the text \
-             around it does not"
+            "format specifier count mismatch: this form showed argument {position}, and nothing \
+             else shows it"
         ),
     })
 }
@@ -129,12 +129,12 @@ pub(crate) fn unescaped_percent_in_form(
 }
 
 /// Whether a form takes the arguments of `reference` or leaves them to the parent
-/// text. `reference` is the source form, or the current text of a form that only
+/// text and its other substitutions. `reference` is the source form, or the current text of a form that only
 /// the translation has; arguments that `sources` do not have may go.
 pub(crate) fn form_keeps_arguments(
     reference: &str,
     form: &str,
-    parent: &str,
+    elsewhere: &BTreeSet<u32>,
     (number, specifier): (u32, &str),
     sources: &[LeafText<'_>],
 ) -> bool {
@@ -152,12 +152,11 @@ pub(crate) fn form_keeps_arguments(
         })
     };
     let known = &known.types;
-    let (Some(form), Some(parent)) = (logical(form, scope), logical(parent, FormatScope::Parent))
-    else {
+    let Some(form) = logical(form, scope) else {
         return false;
     };
     let expected = logical(reference, scope).map_or_else(|| known.clone(), |all| all.arguments);
-    let by_parent = |position: &u32| *position != number && parent.arguments.contains_key(position);
+    let by_parent = |position: &u32| *position != number && elsewhere.contains(position);
     let kept = expected.iter().all(|(position, kind)| {
         known.get(position) != Some(kind)
             || form.arguments.contains_key(position)

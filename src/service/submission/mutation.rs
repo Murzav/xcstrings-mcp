@@ -4,7 +4,7 @@ use crate::model::xcstrings::{
 };
 use crate::service::assessment;
 
-/// Stage one request on a cloned entry; a failure never partially mutates the file.
+/// Stage requests for one key on a cloned entry; a failure never partially mutates the file.
 pub(crate) fn apply(
     file: &mut XcStringsFile,
     leaves: &[(TranslationDestination, String)],
@@ -13,13 +13,6 @@ pub(crate) fn apply(
         file.strings.insert(key, candidate);
     }
     Ok(())
-}
-
-pub(crate) fn validate(
-    file: &XcStringsFile,
-    leaves: &[(TranslationDestination, String)],
-) -> Result<(), String> {
-    prepare_entry(file, leaves).map(|_| ())
 }
 
 pub(crate) fn prepare_entry(

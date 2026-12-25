@@ -1,10 +1,11 @@
 use crate::model::specifier::{
     FormatComparison, FormatComparisonIssue, FormatScope, LeafText, ReferencedForms,
-    compare_leaf_texts, dropped_argument, form_keeps_arguments, omitted_number,
+    compare_leaf_texts, dropped_argument, form_keeps_arguments, omitted_number, shown_beside,
     substitution_form_issue, substitution_placeholder_ranges, unescaped_percent_in_form,
 };
 use crate::model::xcstrings::{
-    DeviceCategory, Localization, Substitution, Variations, paths::LeafStep,
+    DeviceCategory, Localization, Substitution, Variations,
+    paths::{CatalogLeaf, LeafStep, collect_leaves},
     references::substitution_references,
 };
 
@@ -18,8 +19,8 @@ pub(crate) struct LeafCheck<'a, S, T> {
     pub source_forms: Vec<&'a str>,
     /// The source texts in place of the one around a substitution form.
     pub source_roots: Vec<&'a str>,
-    /// The translation of the text around a substitution form.
-    pub target_root: Option<&'a str>,
+    /// The translations of the text around a substitution form, one per device.
+    pub target_roots: Vec<&'a str>,
     /// The present translation of a leaf without a source counterpart.
     pub current: Option<&'a str>,
     pub target: &'a str,
@@ -65,13 +66,12 @@ where
     fn compare_expanded(&self) -> Result<FormatComparison, String> {
         // `%arg` is the same argument on both sides even if a translation numbers
         // its substitutions differently; the parent string is what compares those.
-        let own = self
-            .path
-            .iter()
-            .find_map(|step| match step {
-                LeafStep::Substitution(name) => Some(number(name, &self.target_metadata)),
-                _ => None,
-            })
+        let name = self.path.iter().find_map(|step| match step {
+            LeafStep::Substitution(name) => Some(name.as_str()),
+            _ => None,
+        });
+        let own = name
+            .map(|name| number(name, &self.target_metadata))
             .transpose()?;
         let fallback = LeafStep::Device(DeviceCategory::Other);
         if self.path.contains(&fallback) && !substitution_references(self.target)?.is_empty() {
@@ -93,7 +93,7 @@ where
         let mut moved = false;
         let mut percent = None;
         let mut omitted = None;
-        if let Some(own) = own {
+        if let (Some(own), Some(name)) = (own, name) {
             let roots = self
                 .source_roots
                 .iter()
@@ -106,30 +106,30 @@ where
                 });
             }
             percent = unescaped_percent_in_form(&target.expanded, &roots);
-            if let Some(parent) = self.target_root {
+            let is_other =
+                matches!(self.path.last(), Some(LeafStep::Plural(form)) if form == "other");
+            let current = self.current.filter(|text| !text.is_empty());
+            let current = current
+                .map(|text| expand(text, Some(own), &self.target_metadata))
+                .transpose()?;
+            let form = &target.expanded;
+            moved = !self.target_roots.is_empty();
+            for parent in &self.target_roots {
                 let parent = expand(parent, None, &self.target_metadata)?;
-                let is_other =
-                    matches!(self.path.last(), Some(LeafStep::Plural(form)) if form == "other");
-                let current = self.current.filter(|text| !text.is_empty());
-                let current = current
-                    .map(|text| expand(text, Some(own), &self.target_metadata))
-                    .transpose()?;
-                let (form, parent_text) = (&target.expanded, &parent.expanded);
-                omitted = current
-                    .and_then(|current| {
-                        dropped_argument(&current.expanded, form, parent_text, own.0, &roots)
+                let Some(elsewhere) = shown_beside(&parent, name) else {
+                    moved = false;
+                    continue;
+                };
+                moved &= form_keeps_arguments(&source.expanded, form, &elsewhere, own, &roots);
+                omitted = omitted
+                    .or_else(|| {
+                        let current = &current.as_ref()?.expanded;
+                        dropped_argument(current, form, &elsewhere, own.0, &roots)
                     })
                     .or_else(|| {
                         let source = roots.last().filter(|_| is_other)?;
-                        omitted_number(form, parent_text, own.0, source)
+                        omitted_number(form, &parent.expanded, own.0, source)
                     });
-                moved = form_keeps_arguments(
-                    &source.expanded,
-                    &target.expanded,
-                    &parent.expanded,
-                    own,
-                    &roots,
-                );
             }
         }
         let siblings = self
@@ -209,16 +209,38 @@ pub(crate) fn parent_forms(path: &[LeafStep]) -> Vec<Vec<LeafStep>> {
         .unwrap_or_default()
 }
 
-/// The current text around the substitution that a leaf is a form of.
-pub(crate) fn current_parent<'a>(
+/// The texts that name the substitution a leaf is a form of, one per device. A form
+/// used only by other substitutions has all texts of the key around it.
+pub(crate) fn current_parents<'a>(
     target: Option<&'a Localization>,
     path: &[LeafStep],
-) -> Option<&'a str> {
-    let index = path
+) -> Vec<&'a str> {
+    let found = path
         .iter()
-        .position(|step| matches!(step, LeafStep::Substitution(_)))?;
-    let unit = node(target?, &path[..index])?.string_unit.as_ref()?;
-    Some(unit.value.as_str())
+        .enumerate()
+        .find_map(|(index, step)| match step {
+            LeafStep::Substitution(name) => Some((index, name)),
+            _ => None,
+        });
+    let Some(((index, name), target)) = found.zip(target) else {
+        return Vec::new();
+    };
+    let Some(parent) = node(target, &path[..index]) else {
+        return Vec::new();
+    };
+    let own = |leaf: &CatalogLeaf<'_>| {
+        !leaf
+            .path
+            .iter()
+            .any(|step| matches!(step, LeafStep::Substitution(_)))
+    };
+    let leaves = collect_leaves(parent).leaves.into_iter().filter(own);
+    let texts: Vec<_> = leaves.map(|leaf| leaf.unit.value.as_str()).collect();
+    let naming = |text: &&str| {
+        substitution_references(text).is_ok_and(|all| all.iter().any(|one| one.name == *name))
+    };
+    let direct: Vec<_> = texts.iter().copied().filter(naming).collect();
+    if direct.is_empty() { texts } else { direct }
 }
 
 fn number<'a>(

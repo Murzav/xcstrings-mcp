@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use super::submission::{batch, sources::compare_with_source};
 use super::{locale, submission};
 use crate::model::specifier::FormatComparison;
@@ -28,22 +30,20 @@ pub fn validate_translations_detailed(
         .into_iter()
         .map(|value| value.into_iter().collect())
         .collect();
+    // Looking for a locale that the catalog does not have reads all of it.
+    let mut spellings = HashMap::new();
     let mut fitting = Vec::with_capacity(plans.len());
     for plan in plans {
         let request = &translations[plan.index];
-        if let Some(spelling) = locale::other_spelling(file, &request.locale) {
+        let spelling = spellings
+            .entry(&request.locale)
+            .or_insert_with(|| locale::other_spelling(file, &request.locale));
+        if let Some(spelling) = spelling {
             let reason = format!(
                 "the catalog spells this locale {spelling:?}; use that code instead of {:?}",
                 request.locale
             );
             rejected[plan.index].push(submission::reject(request, "unknown_locale", reason));
-        } else if let Err(reason) = submission::mutation::validate(file, &plan.leaves) {
-            let code = if reason.contains("substitution metadata") {
-                "missing_substitution_metadata"
-            } else {
-                "invalid_path"
-            };
-            rejected[plan.index].push(submission::reject(request, code, reason));
         } else {
             fitting.push(plan);
         }

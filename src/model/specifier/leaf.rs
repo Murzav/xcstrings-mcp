@@ -46,6 +46,7 @@ pub(crate) struct LeafText<'a> {
 }
 
 /// The forms, expanded, of a substitution that a text references.
+#[derive(Clone)]
 pub(crate) struct ReferencedForms {
     pub name: String,
     pub position: u32,
@@ -309,16 +310,18 @@ fn compare_all_arguments(
         comparison.errors.clear();
         return;
     }
-    if same.is_none()
-        && every_occurrence(source).is_some_and(|all| every_occurrence(target) == Some(all))
-    {
-        comparison.errors.clear();
-    }
     let (Some((expected, ever_source)), Some((shown, ever_target))) =
         (shown_positions(source), shown_positions(target))
     else {
         return;
     };
+    // The source forms differ, so no count is right for all of them.
+    if same.is_none()
+        && expected.is_subset(&shown)
+        && every_occurrence(source).is_some_and(|all| every_occurrence(target) == Some(all))
+    {
+        comparison.errors.clear();
+    }
     // Forms of a common substitution are compared one by one instead.
     if comparison.errors.is_empty()
         && !share_substitution(source, target)
@@ -359,6 +362,18 @@ fn shown_positions(text: &LeafText<'_>) -> Option<(BTreeSet<u32>, BTreeSet<u32>)
         shown.extend(common.unwrap_or_default());
     }
     Some((shown, ever))
+}
+
+/// Positions that a reader sees beside the forms of substitution `name`: in the
+/// parent text itself and in every form of its other substitutions.
+pub(crate) fn shown_beside(parent: &LeafText<'_>, name: &str) -> Option<BTreeSet<u32>> {
+    let others = parent.substitutions.iter().filter(|one| one.name != name);
+    let rest = LeafText {
+        raw: parent.raw,
+        expanded: parent.expanded.clone(),
+        substitutions: others.cloned().collect(),
+    };
+    Some(shown_positions(&rest)?.0)
 }
 
 /// Each argument, once per format, that the text or any form of it shows.

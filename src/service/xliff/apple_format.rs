@@ -12,7 +12,7 @@ use crate::{
     },
     service::submission::{
         batch::{localizations, newly_broken},
-        formats::{LeafCheck, current_parent, other_form, parent_forms, plural_forms},
+        formats::{LeafCheck, current_parents, other_form, parent_forms, plural_forms},
     },
 };
 use std::collections::BTreeMap;
@@ -93,7 +93,7 @@ pub(super) fn validate_format(
             .filter(|_| source.is_some() || !extract_specifiers(&work.destination.key).is_empty())
             .map(|path| reference_text(path))
             .collect(),
-        target_root: current_parent(imported, path),
+        target_roots: current_parents(imported, path),
         current: source
             .filter(|root| apple_source::source_leaf(root, path).is_none())
             .and_then(|_| apple_source::source_leaf(existing?, path))

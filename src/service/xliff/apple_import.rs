@@ -217,7 +217,6 @@ pub fn plan_import(
     };
     // A separately owned candidate ensures any late shape error cannot partially mutate input.
     let mut candidate = file.clone();
-    // Reported only if the texts themselves are fine.
     let mut misplaced = XliffImportReport::default();
     for work in &works {
         let value = match apple_substitutions::import_text(work, &metadata) {
@@ -244,7 +243,21 @@ pub fn plan_import(
         }
     }
     apple_parents::connect_substitutions(&mut candidate, &works);
-    for work in &works {
+    // Forms cannot be judged without the text that did not fit into the key.
+    let unfit: HashSet<_> = misplaced
+        .rejected
+        .iter()
+        .filter_map(|item| item.destination.as_ref())
+        .map(|one| (one.key.clone(), one.locale.clone()))
+        .collect();
+    let fits = |work: &&Work<'_>| {
+        let key = (
+            work.destination.key.clone(),
+            work.destination.locale.clone(),
+        );
+        !unfit.contains(&key)
+    };
+    for work in works.iter().filter(fits) {
         if let Err(message) =
             apple_format::validate_format((file, &candidate), work, &metadata, &mut report.warnings)
         {
@@ -257,8 +270,14 @@ pub fn plan_import(
             );
         }
     }
+    let wrong: HashSet<_> = report
+        .rejected
+        .iter()
+        .filter_map(|item| item.destination.as_ref())
+        .map(|one| one.key.clone())
+        .collect();
     for (work, message) in apple_format::broken_texts((file, &candidate), &works) {
-        if report.rejected.is_empty() {
+        if fits(&work) && !wrong.contains(&work.destination.key) {
             reject(
                 &mut report,
                 "format_mismatch",
@@ -268,9 +287,7 @@ pub fn plan_import(
             );
         }
     }
-    if report.rejected.is_empty() {
-        report.rejected = misplaced.rejected;
-    }
+    report.rejected.extend(misplaced.rejected);
     if !report.rejected.is_empty() {
         return Ok(XliffImportPlan {
             candidate: None,

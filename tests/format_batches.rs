@@ -129,6 +129,163 @@ fn locale_that_differs_from_an_existing_one_only_by_case_is_refused() {
     );
 }
 
+/// Which of the requests are refused, whatever their order.
+fn refused_paths(file: &XcStringsFile, requests: &[CompletedTranslation]) -> Vec<String> {
+    let paths = |requests: &[CompletedTranslation]| {
+        let refused = validator::validate_translations(file, requests).into_iter();
+        let mut paths: Vec<_> = refused
+            .map(|item| serde_json::to_string(&item.path.unwrap()).unwrap())
+            .collect();
+        paths.sort();
+        paths
+    };
+    let reversed: Vec<_> = requests.iter().rev().cloned().collect();
+    let found = paths(requests);
+    assert_eq!(paths(&reversed), found);
+    found
+}
+
+/// The name would be shown twice: only the text around the forms is wrong.
+#[test]
+fn refusal_does_not_depend_on_the_order_of_a_batch() {
+    let file = without_german(inside());
+    let forms = [
+        ("one", "%arg Lied von %2$@"),
+        ("other", "%arg Lieder von %2$@"),
+    ];
+
+    let refused = refused_paths(&file, &texts(&file, Some(ROOT_BY), &forms));
+    assert_eq!(refused, ["[]"]);
+}
+
+/// The others move an argument, which works only if all of them are written.
+#[test]
+fn one_wrong_form_does_not_hold_back_a_move_of_the_others() {
+    let two = |parent: &str, songs: [&str; 2]| {
+        let mut value = substitution(parent, songs[0], songs[1]);
+        let mut lists = substitution("", "%arg list", "%arg lists")["substitutions"]["n"].take();
+        lists["argNum"] = json!(2);
+        value["substitutions"]["m"] = lists;
+        value
+    };
+    let file = catalog(
+        two(
+            "%#@n@ in %#@m@",
+            ["%arg song by %3$@", "%arg songs by %3$@"],
+        ),
+        two(
+            "%#@n@ in %#@m@",
+            ["%arg Lied von %3$@", "%arg Lieder von %3$@"],
+        ),
+    );
+    let forms = [("one", "%arg Lied"), ("other", "%arg Lieder")];
+    let mut requests = texts(&file, Some("%#@n@ von %3$@ in %#@m@"), &forms);
+    assert_eq!(refused_paths(&file, &requests), NONE);
+
+    let mut wrong = requests[2].clone();
+    wrong.value = "%arg Listen %4$@".into();
+    let path = json!([{"substitution": "m"}, {"plural": "other"}]);
+    wrong.path = serde_json::from_value(path.clone()).unwrap();
+    requests.push(wrong);
+    let expected = serde_json::to_string(&path).unwrap();
+    assert_eq!(refused_paths(&file, &requests), [expected]);
+}
+
+/// Neither the text nor the forms fit into the key without the other.
+#[test]
+fn plain_translation_becomes_a_substitution_in_one_batch() {
+    let file = catalog(outside(), unit("%1$lld Lieder von %2$@"));
+    let forms = [("one", "%arg Lied"), ("other", "%arg Lieder")];
+
+    let requests = texts(&file, Some(ROOT_BY), &forms);
+    assert_eq!(refused(&file, &requests), NONE);
+    let mut written = file.clone();
+    let result = merger::merge_translations(&mut written, &requests);
+    assert_eq!((result.accepted, result.rejected.len()), (3, 0));
+    let german = &written.strings["k"].localizations.as_ref().unwrap()["de"];
+    assert_eq!(german.string_unit.as_ref().unwrap().value, ROOT_BY);
+    assert!(german.substitutions.as_ref().unwrap().contains_key("n"));
+
+    assert_eq!(
+        validator::validate_translations(&file, &requests[1..]).len(),
+        2
+    );
+}
+
+/// `%#@n@` stands in one text per device.
+#[test]
+fn argument_moves_to_the_texts_of_all_devices() {
+    let by_device = |iphone: &str, mac: &str, one: &str, other: &str| {
+        let mut value = substitution("", one, other);
+        value.as_object_mut().unwrap().remove("stringUnit");
+        let fallback = unit("%1$lld x %2$@");
+        value["variations"] =
+            json!({"device": {"iphone": unit(iphone), "mac": unit(mac), "other": fallback}});
+        value
+    };
+    let source = by_device(
+        "%#@n@ A",
+        "%#@n@ B",
+        "%arg song by %2$@",
+        "%arg songs by %2$@",
+    );
+    let requests = |iphone: &str, mac: &str| {
+        let file = without_german(source.clone());
+        let mut requests = texts(
+            &file,
+            Some(iphone),
+            &[("one", "%arg Lied"), ("other", "%arg Lieder")],
+        );
+        requests.push(requests[0].clone());
+        requests[0].path = serde_json::from_value(json!([{"device": "iphone"}])).unwrap();
+        let last = requests.last_mut().unwrap();
+        last.path = serde_json::from_value(json!([{"device": "mac"}])).unwrap();
+        last.value = mac.into();
+        refused(&file, &requests)
+    };
+
+    assert_eq!(requests("%#@n@ von %2$@ A", "%#@n@ von %2$@ B"), NONE);
+    assert_ne!(requests("%#@n@ von %2$@ A", "%#@n@ B"), NONE);
+}
+
+#[test]
+fn argument_moves_from_one_substitution_to_another() {
+    let two = |songs: [&str; 2], lists: [&str; 2]| {
+        let mut value = substitution("%#@n@ in %#@m@", songs[0], songs[1]);
+        let mut second = substitution("", lists[0], lists[1])["substitutions"]["n"].take();
+        second["argNum"] = json!(3);
+        value["substitutions"]["m"] = second;
+        value
+    };
+    let file = catalog(
+        unit("%1$lld songs in %3$lld lists by %2$@"),
+        two(
+            ["%arg Lied", "%arg Lieder"],
+            ["%arg Liste von %2$@", "%arg Listen von %2$@"],
+        ),
+    );
+    let mut requests = texts(
+        &file,
+        None,
+        &[
+            ("one", "%arg Lied von %2$@"),
+            ("other", "%arg Lieder von %2$@"),
+            ("one", "%arg Liste"),
+            ("other", "%arg Listen"),
+        ],
+    );
+    for (index, category) in [(2, "one"), (3, "other")] {
+        let path = json!([{"substitution": "m"}, {"plural": category}]);
+        requests[index].path = serde_json::from_value(path).unwrap();
+    }
+
+    assert_eq!(refused(&file, &requests), NONE);
+    assert_eq!(
+        validator::validate_translations(&file, &requests[2..]).len(),
+        2
+    );
+}
+
 /// The XLIFF of `exported`, imported into `file`.
 fn import(file: &XcStringsFile, exported: &XcStringsFile) -> Result<XcStringsFile, Vec<String>> {
     let export = xliff::export_supported(exported, "de", "L.xcstrings", false).unwrap();
@@ -204,4 +361,40 @@ fn import_that_breaks_a_text_of_the_catalog_is_refused() {
         "{reasons:?}"
     );
     assert_eq!(import("Neu: %1$#@n@ von %2$@"), NONE);
+}
+
+/// The forms are fine: only the text cannot replace the plural of the catalog.
+#[test]
+fn import_reports_the_text_that_does_not_fit_and_errors_of_other_keys() {
+    let german = plural("%1$lld Lied von %2$@", "%1$lld Lieder von %2$@");
+    let add = |mut file: XcStringsFile, german: &str| {
+        let other = catalog(unit("Hi %@"), unit(german)).strings["k"].clone();
+        file.strings.insert("greeting".into(), other);
+        file
+    };
+    let file = add(catalog(inside(), german), "Hallo %@");
+    let moved = substitution(ROOT_BY, "%arg Lied", "%arg Lieder");
+    let exported = add(catalog(inside(), moved), "Hallo %@");
+
+    let export = xliff::export_supported(&exported, "de", "L.xcstrings", false).unwrap();
+    let xml = export.xml.replace("Hallo %@", "Hallo");
+    let document = xliff::parse_document(&xml).unwrap();
+    let plan = xliff::plan_import(&file, &document, None).unwrap();
+
+    let found: Vec<_> = plan
+        .report
+        .rejected
+        .iter()
+        .map(|item| (item.unit_id.as_str(), item.code.as_str()))
+        .collect();
+    assert!(
+        found.contains(&("greeting", "format_mismatch")),
+        "{found:?}"
+    );
+    assert!(found.contains(&("k", "shape_conflict")), "{found:?}");
+    assert!(
+        !found
+            .iter()
+            .any(|(id, code)| id.starts_with('k') && *code == "format_mismatch")
+    );
 }

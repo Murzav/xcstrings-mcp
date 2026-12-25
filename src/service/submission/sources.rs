@@ -1,6 +1,6 @@
 //! Find the source texts that a translation is compared with.
 
-use super::formats::{LeafCheck, current_parent, other_form, parent_forms, plural_forms};
+use super::formats::{LeafCheck, current_parents, other_form, parent_forms, plural_forms};
 use crate::model::specifier::{FormatComparison, extract_specifiers};
 use crate::model::xcstrings::{Localization, Substitution, paths::LeafStep};
 use crate::service::assessment;
@@ -27,7 +27,7 @@ pub(crate) fn compare_with_source<'a>(
         .filter(|_| source.is_some() || !extract_specifiers(key).is_empty())
         .map(|path| source_texts(source, None, None, key, path)[0])
         .collect();
-    let target_root = current_parent(after, path);
+    let target_roots = current_parents(after, path);
     let own = source
         .filter(|node| assessment::source_candidates(node, path).is_empty())
         .and_then(|_| assessment::source_unit(current?, path));
@@ -39,7 +39,7 @@ pub(crate) fn compare_with_source<'a>(
             source_other: other,
             source_forms: forms.clone(),
             source_roots: roots.clone(),
-            target_root,
+            target_roots: target_roots.clone(),
             current: own.map(|unit| unit.value.as_str()),
             target: value,
             source_metadata: |name: &str| {
