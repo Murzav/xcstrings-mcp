@@ -147,3 +147,37 @@ fn export_with_a_map_elsewhere_empties_the_map_beside_the_file() {
     assert_eq!(read("de.xliff.source-versions.json"), NO_VERSIONS);
     assert_eq!(read("map.json"), versions);
 }
+
+/// The XLIFF is unchanged, so its map must stay valid.
+#[cfg(unix)]
+#[test]
+fn failed_export_keeps_the_map_beside_the_unchanged_file() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let directory = TempDir::new().unwrap();
+    let path = |name: &str| directory.path().join(name);
+    fs::write(path("Localizable.xcstrings"), INPUT).unwrap();
+    fs::create_dir(path("closed")).unwrap();
+    fs::write(path("closed/de.xliff"), "earlier").unwrap();
+    symlink("closed/de.xliff", path("de.xliff")).unwrap();
+    fs::write(path("de.xliff.source-versions.json"), "{\"k\": \"v\"}\n").unwrap();
+    fs::set_permissions(path("closed"), fs::Permissions::from_mode(0o555)).unwrap();
+
+    let output = Command::cargo_bin("xcstrings-mcp")
+        .unwrap()
+        .current_dir(directory.path())
+        .args(["export", "Localizable.xcstrings", "--locale", "de", "--all"])
+        .args([
+            "--output",
+            "de.xliff",
+            "--source-versions-output",
+            "map.json",
+        ])
+        .output()
+        .unwrap();
+    fs::set_permissions(path("closed"), fs::Permissions::from_mode(0o755)).unwrap();
+
+    assert_eq!(output.status.code(), Some(1));
+    let read = |name| fs::read_to_string(path(name)).unwrap();
+    assert_eq!(read("closed/de.xliff"), "earlier");
+    assert_eq!(read("de.xliff.source-versions.json"), "{\"k\": \"v\"}\n");
+}

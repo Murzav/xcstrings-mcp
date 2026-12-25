@@ -89,12 +89,15 @@ pub fn save_export_bundle(
     );
     store.check_writable_size(&xml_path, &prepared.xml)?;
     store.check_writable_size(&versions_path, &map)?;
-    empty_other_versions(store, output, &xml_path, &versions_path)?;
-    let emptied = replace_xliff(
+    let mut maps = maps_beside(store, output, &xml_path)?;
+    maps.retain(|(path, _)| *path != versions_path);
+    let emptied = versions_expected.as_ref().map(|_| NO_VERSIONS.as_bytes());
+    maps.extend(versions_expected.map(|bytes| (versions_path.clone(), bytes)));
+    replace_xliff(
         store,
         (&xml_path, xml_expected.as_deref()),
         &prepared.xml,
-        (&versions_path, versions_expected.as_deref()),
+        &maps,
     )?;
     let mut report = ExportWriteReport {
         output_path: output.display().to_string(),
@@ -123,70 +126,63 @@ pub fn save_export_xliff(
     output: &Path,
 ) -> Result<(), XcStringsError> {
     let xml_path = super::resolve_export_destination(store, &snapshot.identity, output)?;
-    let versions_path = default_versions_path(output);
     let xml_expected = existing_bytes(store, &xml_path)?;
-    let versions_expected = existing_bytes(store, &versions_path)?;
+    let maps = maps_beside(store, output, &xml_path)?;
     store.check_writable_size(&xml_path, &prepared.xml)?;
-    empty_other_versions(
-        store,
-        output,
-        &xml_path,
-        &store.file_identity(&versions_path)?,
-    )?;
     replace_xliff(
         store,
         (&xml_path, xml_expected.as_deref()),
         &prepared.xml,
-        (&versions_path, versions_expected.as_deref()),
+        &maps,
     )
-    .map(drop)
 }
 
-/// Empty the maps of earlier exports that stay beside the replaced XLIFF: the new
-/// map may have a path of its own, and `output` may be a link to the XLIFF.
-fn empty_other_versions(
+/// The maps of earlier exports beside the XLIFF: the new map may have a path of its
+/// own, and `output` may be a link to the XLIFF.
+fn maps_beside(
     store: &dyn FileStore,
     output: &Path,
     xml_path: &Path,
-    versions_path: &Path,
-) -> Result<(), XcStringsError> {
+) -> Result<Vec<(PathBuf, Vec<u8>)>, XcStringsError> {
+    let mut maps: Vec<(PathBuf, Vec<u8>)> = Vec::new();
     for beside in [output, xml_path] {
-        let other = store.file_identity(&default_versions_path(beside))?;
-        if other != versions_path
-            && let Some(bytes) = existing_bytes(store, &other)?
+        let path = store.file_identity(&default_versions_path(beside))?;
+        if maps.iter().all(|(known, _)| *known != path)
+            && let Some(bytes) = existing_bytes(store, &path)?
         {
-            store.write_if_matches(&other, Some(&bytes), NO_VERSIONS)?;
+            maps.push((path, bytes));
         }
     }
-    Ok(())
+    Ok(maps)
 }
 
-/// A file and the bytes it must still have.
-type Expected<'a> = (&'a Path, Option<&'a [u8]>);
-
-/// Empty the previous map, if there is one, then write the XLIFF. Returns what the
-/// map contains now.
+/// Empty the previous maps, then write the XLIFF.
 fn replace_xliff(
     store: &dyn FileStore,
-    (xml_path, xml_expected): Expected<'_>,
+    (xml_path, xml_expected): (&Path, Option<&[u8]>),
     xml: &str,
-    (versions_path, versions_expected): Expected<'_>,
-) -> Result<Option<&'static [u8]>, XcStringsError> {
-    if versions_expected.is_some() {
-        store.write_if_matches(versions_path, versions_expected, NO_VERSIONS)?;
-    }
-    let emptied = versions_expected.map(|_| NO_VERSIONS.as_bytes());
-    let Err(error) = store.write_if_matches(xml_path, xml_expected, xml) else {
-        return Ok(emptied);
+    maps: &[(PathBuf, Vec<u8>)],
+) -> Result<(), XcStringsError> {
+    let mut emptied = 0;
+    let mut write = || {
+        for (path, bytes) in maps {
+            store.write_if_matches(path, Some(bytes), NO_VERSIONS)?;
+            emptied += 1;
+        }
+        store.write_if_matches(xml_path, xml_expected, xml)
     };
-    // Beside an unchanged XLIFF the previous map is valid again. Otherwise the
-    // empty map stays and makes import refuse the pair.
+    let Err(error) = write() else {
+        return Ok(());
+    };
+    // Beside an unchanged XLIFF the previous maps are valid again. Otherwise the
+    // empty maps stay and make import refuse the pair.
     let unchanged = existing_bytes(store, xml_path).is_ok_and(|now| now.as_deref() == xml_expected);
-    let previous = versions_expected.filter(|_| unchanged);
-    if let Some(previous) = previous.and_then(|bytes| std::str::from_utf8(bytes).ok())
-        && let Err(cause) = store.write_if_matches(versions_path, emptied, previous)
-    {
-        tracing::warn!("version map stays empty, export again: {cause}");
+    for (path, bytes) in maps[..emptied].iter().filter(|_| unchanged) {
+        if let Ok(previous) = std::str::from_utf8(bytes)
+            && let Err(cause) = store.write_if_matches(path, Some(NO_VERSIONS.as_bytes()), previous)
+        {
+            tracing::warn!("version map stays empty, export again: {cause}");
+        }
     }
     Err(error)
 }
