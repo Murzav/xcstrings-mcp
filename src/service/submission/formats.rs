@@ -1,9 +1,11 @@
 use crate::model::specifier::{
     FormatComparison, FormatComparisonIssue, FormatScope, LeafText, ReferencedForms,
-    compare_leaf_texts, substitution_form_issue, substitution_placeholder_ranges,
+    compare_leaf_texts, form_keeps_arguments, substitution_form_issue,
+    substitution_placeholder_ranges, unescaped_percent_in_form,
 };
 use crate::model::xcstrings::{
-    Localization, Substitution, Variations, paths::LeafStep, references::substitution_references,
+    DeviceCategory, Localization, Substitution, Variations, paths::LeafStep,
+    references::substitution_references,
 };
 
 /// The texts and substitution metadata one leaf is checked against.
@@ -16,6 +18,8 @@ pub(crate) struct LeafCheck<'a, S, T> {
     pub source_forms: Vec<&'a str>,
     /// The source texts in place of the one around a substitution form.
     pub source_roots: Vec<&'a str>,
+    /// The current translation of the text around a substitution form.
+    pub target_root: Option<&'a str>,
     pub target: &'a str,
     /// Each side has its own metadata: names and argument numbers may differ.
     pub source_metadata: S,
@@ -67,6 +71,10 @@ where
                 _ => None,
             })
             .transpose()?;
+        let fallback = LeafStep::Device(DeviceCategory::Other);
+        if self.path.contains(&fallback) && !substitution_references(self.target)?.is_empty() {
+            return Err("the Apple compiler refuses a substitution in `device.other`".into());
+        }
         if own.is_none()
             && let Some(message) = self.traded_argument()?
         {
@@ -80,6 +88,8 @@ where
         }
         let source = expand(self.source, own, &self.source_metadata)?;
         let target = expand(self.target, own, &self.target_metadata)?;
+        let mut moved = false;
+        let mut percent = None;
         if let Some(own) = own {
             let roots = self
                 .source_roots
@@ -91,6 +101,17 @@ where
                     errors: vec![issue],
                     ..Default::default()
                 });
+            }
+            percent = unescaped_percent_in_form(&target.expanded, &roots);
+            if let Some(parent) = self.target_root {
+                let parent = expand(parent, None, &self.target_metadata)?;
+                moved = form_keeps_arguments(
+                    &source.expanded,
+                    &target.expanded,
+                    &parent.expanded,
+                    own.0,
+                    &roots,
+                );
             }
         }
         let siblings = self
@@ -113,13 +134,16 @@ where
         } else {
             FormatScope::Variation
         };
-        Ok(compare_leaf_texts(
-            &source,
-            other.as_ref(),
-            &siblings,
-            &target,
-            scope,
-        ))
+        let mut comparison = compare_leaf_texts(&source, other.as_ref(), &siblings, &target, scope);
+        if moved {
+            comparison
+                .errors
+                .retain(|issue| issue.code == "unescaped_percent");
+        }
+        if comparison.errors.is_empty() {
+            comparison.errors.extend(percent);
+        }
+        Ok(comparison)
     }
 }
 
@@ -165,6 +189,18 @@ pub(crate) fn parent_forms(path: &[LeafStep]) -> Vec<Vec<LeafStep>> {
         .position(|step| matches!(step, LeafStep::Substitution(_)))
         .map(|index| plural_forms(&path[..index]))
         .unwrap_or_default()
+}
+
+/// The current text around the substitution that a leaf is a form of.
+pub(crate) fn current_parent<'a>(
+    target: Option<&'a Localization>,
+    path: &[LeafStep],
+) -> Option<&'a str> {
+    let index = path
+        .iter()
+        .position(|step| matches!(step, LeafStep::Substitution(_)))?;
+    let unit = node(target?, &path[..index])?.string_unit.as_ref()?;
+    Some(unit.value.as_str())
 }
 
 fn number<'a>(

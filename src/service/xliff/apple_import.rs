@@ -12,9 +12,11 @@ use crate::{
         xcstrings::{TranslationState, XcStringsFile, paths::LeafStep},
         xliff::*,
     },
-    service::submission::formats::{LeafCheck, other_form, parent_forms, plural_forms},
+    service::submission::formats::{
+        LeafCheck, current_parent, other_form, parent_forms, plural_forms,
+    },
 };
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 pub(super) struct Work<'a> {
     pub destination: XliffDestination,
@@ -194,11 +196,12 @@ pub fn plan_import(
             });
         }
     }
-    for (index, work) in works.iter().enumerate() {
-        if works[..index]
-            .iter()
-            .any(|previous| overlapping(previous, work))
-        {
+    let mut previous: HashMap<&str, Vec<&Work<'_>>> = HashMap::with_capacity(works.len());
+    for work in &works {
+        let same_key = previous.entry(&work.destination.key).or_default();
+        let overlaps = same_key.iter().any(|earlier| overlapping(earlier, work));
+        same_key.push(work);
+        if overlaps {
             reject(
                 &mut report,
                 "overlapping_destinations",
@@ -306,10 +309,8 @@ fn reject(
         destination,
     });
 }
+/// Whether two units of one key cannot both be written.
 fn overlapping(left: &Work<'_>, right: &Work<'_>) -> bool {
-    if left.destination.key != right.destination.key {
-        return false;
-    }
     let a = &left.destination.path;
     let b = &right.destination.path;
     if a.len() == b.len() {
@@ -433,6 +434,7 @@ fn validate_format(
             .filter(|_| source.is_some() || !extract_specifiers(&work.destination.key).is_empty())
             .map(|path| reference_text(path))
             .collect(),
+        target_root: current_parent(existing, path),
         target: &target,
         // Each side has its own argument definitions; target metadata must not
         // shadow the source's.

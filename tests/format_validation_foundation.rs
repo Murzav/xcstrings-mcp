@@ -257,10 +257,13 @@ fn references_inside_substitution_forms_are_checked() {
 
     assert_eq!(errors(source(), nested("%#@d@: %arg", "%#@f@")), NONE);
     assert_eq!(errors(source(), nested("%2$#@d@: %arg", "%#@f@")), NONE);
+    // Foundation prints "5 файлів 777 dirs": the parent text shows the second number.
+    assert_eq!(errors(source(), nested("%arg файлів", "%#@f@ %#@d@")), NONE);
     assert_eq!(
-        errors(source(), nested("%arg файлів", "%#@f@ %#@d@")),
+        errors(source(), nested("%arg файлів", "%#@f@")),
         [
-            "format_specifier_count_mismatch",
+            // `d` is left without a reference.
+            "invalid_shape",
             "format_specifier_count_mismatch",
             "format_specifier_count_mismatch",
             "format_specifier_count_mismatch",

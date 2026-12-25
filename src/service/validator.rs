@@ -1,4 +1,6 @@
-use super::submission::formats::{LeafCheck, other_form, parent_forms, plural_forms};
+use super::submission::formats::{
+    LeafCheck, current_parent, other_form, parent_forms, plural_forms,
+};
 use super::{assessment, submission};
 use crate::model::specifier::{FormatComparison, extract_specifiers};
 use crate::model::translation::{CompletedTranslation, RejectedTranslation, ValidationIssue};
@@ -105,6 +107,7 @@ fn compare_with_source<'a>(
         .filter(|_| source.is_some() || !extract_specifiers(key).is_empty())
         .map(|path| source_texts(source, None, key, path)[0])
         .collect();
+    let target_root = current_parent(target, path);
     let mut rejected = None;
     for text in source_texts(source, target, key, path) {
         let comparison = LeafCheck {
@@ -113,6 +116,7 @@ fn compare_with_source<'a>(
             source_other: other,
             source_forms: forms.clone(),
             source_roots: roots.clone(),
+            target_root,
             target: value,
             source_metadata: |name: &str| {
                 substitution(source, name).or_else(|| substitution(target, name))

@@ -1,68 +1,18 @@
 //! Arguments that a plural omits or that move into a substitution form (#56, #57).
 //! Behaviour checked against Foundation and `xcstringstool compile` (Xcode 27.3).
 
+#[path = "support/format_catalog.rs"]
+mod format_catalog;
 #[path = "support/workflow_fixture.rs"]
 mod workflow_fixture;
 
-use serde_json::{Value, json};
+use format_catalog::*;
+use serde_json::json;
 use xcstrings_mcp::{
-    model::{translation::CompletedTranslation, xcstrings::XcStringsFile},
-    service::{file_validator, parser, validator, xliff},
+    model::translation::CompletedTranslation,
+    service::{validator, xliff},
 };
 
-fn unit(value: &str) -> Value {
-    json!({"stringUnit": {"state": "translated", "value": value}})
-}
-
-fn plural(one: &str, other: &str) -> Value {
-    json!({"variations": {"plural": {"one": unit(one), "other": unit(other)}}})
-}
-
-/// `%#@n@` whose number is argument 1.
-fn substitution(parent: &str, one: &str, other: &str) -> Value {
-    let mut forms = plural(one, other);
-    forms["argNum"] = json!(1);
-    forms["formatSpecifier"] = json!("lld");
-    let mut value = unit(parent);
-    value["substitutions"] = json!({"n": forms});
-    value
-}
-
-fn catalog(source: Value, target: Value) -> XcStringsFile {
-    parser::parse(
-        &json!({
-            "sourceLanguage": "en",
-            "strings": {"k": {"localizations": {"en": source, "de": target}}},
-            "version": "1.0"
-        })
-        .to_string(),
-    )
-    .unwrap()
-}
-
-fn errors(file: &XcStringsFile) -> Vec<(String, String)> {
-    file_validator::validate_file(file, Some("de"))[0]
-        .errors
-        .iter()
-        .map(|issue| (issue.issue_type.clone(), issue.message.clone()))
-        .collect()
-}
-
-fn codes(source: Value, target: Value) -> Vec<String> {
-    let found = errors(&catalog(source, target));
-    found.into_iter().map(|(code, _)| code).collect()
-}
-
-/// Codes of the errors that concern the forms of `lieder`.
-fn form_codes(source: Value, target: Value) -> Vec<String> {
-    errors(&catalog(source, target))
-        .into_iter()
-        .filter(|(_, message)| message.contains(r#""substitution":"lieder""#))
-        .map(|(code, _)| code)
-        .collect()
-}
-
-const NONE: [&str; 0] = [];
 const CONFLICT: [&str; 1] = ["plural_argument_conflict"];
 
 /// Foundation reads the number as an object for 1 and crashes.
@@ -161,8 +111,6 @@ fn plain_translation_of_a_conflicting_plural_must_read_the_number_as_a_number() 
     assert_eq!(codes(source(), unit("Dateien: %lld")), NONE);
 }
 
-const SONGS: &str = "%1$lld songs by %2$@";
-
 #[test]
 fn argument_may_move_into_a_substitution_form() {
     let target = substitution("%#@n@", "%arg Lied von %2$@", "%arg Lieder von %2$@");
@@ -196,14 +144,6 @@ fn form_of_a_renamed_substitution_takes_only_arguments_of_the_source() {
             );
         }
     }
-}
-
-/// `lieder` exists only in the translation, whose number is argument 1.
-fn renamed_substitution(parent: &str, one: &str, other: &str) -> Value {
-    let mut value = substitution(parent, one, other);
-    let forms = value["substitutions"]["n"].take();
-    value["substitutions"] = json!({"lieder": forms});
-    value
 }
 
 /// A crashing source form does not tell the positions of its arguments, but it

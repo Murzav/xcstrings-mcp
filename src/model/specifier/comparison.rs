@@ -24,7 +24,7 @@ struct ArgumentSignature {
     conversion: char,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum ArgumentType {
     Int,
     UnsignedInt,
@@ -72,7 +72,45 @@ pub(super) struct LogicalFormat {
 }
 
 pub fn compare_formats(source: &str, target: &str) -> FormatComparison {
-    compare_in_scope(source, target, FormatScope::Whole)
+    let mut comparison = compare_in_scope(source, target, FormatScope::Whole);
+    report_unescaped_percent(&[source], target, &mut comparison);
+    comparison
+}
+
+pub(super) fn report_unescaped_percent(
+    sources: &[&str],
+    target: &str,
+    comparison: &mut FormatComparison,
+) {
+    if let Some(issue) = unescaped_percent(sources, target) {
+        // The error says the same as the warning, and more.
+        comparison
+            .warnings
+            .retain(|warning| warning.code != "ambiguous_format_sequence_mismatch");
+        comparison.errors.push(issue);
+    }
+}
+
+/// In a string with arguments, `% d` in "% de" takes one of them and crashes the
+/// app. A sequence that a source text has too is left to the warning.
+pub(super) fn unescaped_percent(sources: &[&str], target: &str) -> Option<FormatComparisonIssue> {
+    let sources: Vec<_> = sources.iter().map(|text| analyze_format(text)).collect();
+    if sources.iter().all(|source| source.arguments.is_empty()) {
+        return None;
+    }
+    let known = |raw: &str| {
+        let mut spans = sources.iter().flat_map(|source| &source.ambiguous);
+        spans.any(|span| span.raw == raw)
+    };
+    let target = analyze_format(target);
+    let span = target.ambiguous.iter().find(|span| !known(&span.raw))?;
+    Some(FormatComparisonIssue {
+        code: "unescaped_percent",
+        message: format!(
+            "translation contains {:?}, which reads an argument; write %% for a percent sign",
+            span.raw
+        ),
+    })
 }
 
 pub(super) fn compare_in_scope(source: &str, target: &str, scope: FormatScope) -> FormatComparison {

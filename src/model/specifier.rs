@@ -4,15 +4,16 @@ use unicode_script::{Script, UnicodeScript};
 
 #[path = "specifier/comparison.rs"]
 mod comparison;
+#[path = "specifier/form.rs"]
+mod form;
 #[path = "specifier/leaf.rs"]
 mod leaf;
 #[path = "specifier/placeholders.rs"]
 mod placeholders;
 pub use comparison::compare_formats;
 pub use comparison::{FormatArgumentRole, ObservedFormatArgument, observed_format_arguments};
-pub(crate) use leaf::{
-    FormatScope, LeafText, ReferencedForms, compare_leaf_texts, substitution_form_issue,
-};
+pub(crate) use form::{form_keeps_arguments, substitution_form_issue, unescaped_percent_in_form};
+pub(crate) use leaf::{FormatScope, LeafText, ReferencedForms, compare_leaf_texts};
 pub use placeholders::substitution_placeholder_ranges;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
