@@ -49,32 +49,31 @@ Do not change configuration or replace an installed binary without approval.
 
 ### Translate missing strings with batch tools
 
-Check status and claim once. Prefer one `submit_translation_batch` call per batch if the schema
-accepts `next_batch`. Use the actual IDs and values. Here one item is missing in both languages.
+Check status and claim once. Prefer `model_view:true` and one `submit_translation_batch` call per
+batch with `next_batch` where advertised. Here one item is missing in both languages.
 
 ```
 get_translation_status({"file_path":"Localizable.xcstrings","locales":["de","fr"]})
-get_translation_batch({"file_path":"Localizable.xcstrings","locales":["de","fr"],"limit":40,"lease_seconds":1800})
-submit_translation_batch({"file_path":"Localizable.xcstrings","batch_id":"<returned batch_id>","translations":[{"id":1,"values":{"de":"Speichern","fr":"Enregistrer"}}],"next_batch":{}})
+get_translation_batch({"file_path":"Localizable.xcstrings","locales":["de","fr"],"limit":40,"lease_seconds":1800,"model_view":true})
+submit_translation_batch({"file_path":"Localizable.xcstrings","batch_id":"<returned batch_id>","translations":[{"id":1,"values":{"de":"Speichern","fr":"Enregistrer"}}],"next_batch":{"model_view":true}})
 ```
 
-- Send each ID once for exactly its targets. Use text, key, path, context, examples and glossary.
+- Send each ID once for exactly its `details[id].targets` or shared `targets`. See worker step 2.
   Preserve format arguments and substitutions. Flag stale keys and unavailable guidance.
-- `next_batch` inherits locales. Defaults are `limit:40, lease_seconds:1800, compact:false, defer_advisories:false`.
+- `next_batch` inherits locales. Defaults are 40 keys, 1800 seconds, full items and advisory review.
   Never combine it with `dry_run:true`. A rejection saves and reserves nothing new. Fix the full batch.
 - Warnings, unavailable guidance or glossary issues normally return `committed:false, dry_run:true, review_required:true`
   without a new claim. Inspect `warnings` and `guidance.issues`, correct or retry with
-  `next_batch.defer_advisories:true` to accept valid wording. Advisories still appear.
-- On `committed:true`, continue with the returned `next_batch` until `batch_id:null, items:[]`.
+  `next_batch.defer_advisories:true` to accept valid wording. See worker step 4 for deferred issues.
+- On `committed:true`, continue with `next_batch` until `batch_id:null` and zero entries.
   Check status for reservations and blockers. Empty `new` is a normal placeholder.
   `remaining` includes `reserved`. `completed` includes `pending_review`. Never auto-approve.
 - For a single batch or if `next_batch` is absent from the schema, omit it. Preview with
   `dry_run:true`, inspect diagnostics, commit with `dry_run:false` and claim separately if needed.
   Run the final check once drafting stops. Resume or release only your own matching receipt.
-  The examples below are separate operations for preview, recovery or abandoned work.
 ```
 submit_translation_batch({"file_path":"Localizable.xcstrings","batch_id":"<returned batch_id>","translations":[{"id":1,"values":{"de":"Speichern","fr":"Enregistrer"}}],"dry_run":true})
-resume_translation_batch({"file_path":"Localizable.xcstrings","batch_id":"<active batch_id>"})
+resume_translation_batch({"file_path":"Localizable.xcstrings","batch_id":"<active batch_id>","model_view":true})
 release_translation_batch({"file_path":"Localizable.xcstrings","batch_id":"<abandoned batch_id>"})
 ```
 
@@ -85,29 +84,30 @@ Share verified capabilities, canonical paths, glossary, project rules and Unix s
 MCP connection and scratch directory per locale. Avoid `--no-shared-worker`, catalog copies and app edits.
 In Codex use `collaboration.spawn_agent`, `collaboration.list_agents` and `collaboration.wait_agent` when available.
 
-**Worker prompt.** Draft only {locale} via MCP. Do not use outside services or old target copies.
-
-1. Reuse the coordinator's verified files and schemas. Repeat `discover_files` or `tools/list` only
-   if missing or stale. Check your `get_translation_status` per file before and after drafting.
+**Worker prompt.** Draft only {locale} via MCP. No outside services or old target copies.
+1. Reuse verified files, schemas and glossary. Repeat `discover_files` or `tools/list` only if missing or stale.
+   Check `get_translation_status` before and after each file. Do not print receipts, status, schemas or diagnostic totals.
    Start with one `get_translation_batch` for `locales:["{locale}"], limit:250, lease_seconds:1800`.
    Keep one active batch. Save each claim receipt (file, locale, batch_id, expires_at) locally.
-2. Use `compact:true` if advertised. Inherit omitted targets from the batch and text from key. Missing path means `[]`.
-   Keep key beside text, ID, path, comments, context and terms, especially for short labels.
-   Use `resume_translation_batch` without compact mode for examples. Check ambiguous labels at the call site. Flag uncertainty.
-   Preserve format arguments, substitutions, units, numbers, `%%`, newlines, Markdown and product names.
-3. Send every ID once with the current batch_id. Use `locale` and `values_by_id` (decimal ID strings
-   to text) if advertised, otherwise `translations` rows with id and values for exactly each target.
-   When supported, make ONE `submit_translation_batch` call per batch with
-   `"next_batch":{"limit":250,"lease_seconds":1800,"compact":true,"defer_advisories":true}`.
-   In one client invocation submit, save receipts and print diagnostics with the next items.
-   No separate preview, claim or model turn between safe steps. Inspect `rejected`, `warnings` and
-   `guidance.issues` immediately, including on the last batch. Native checks for paths, plurals and arguments stay strict.
-   Any rejection prevents both write and claim. Correct and resend the whole batch.
-4. On `committed:true` use the returned `next_batch` until `batch_id:null, items:[]`. IDs are batch-local.
-   On `review_required:true` inspect advisories before retrying. Without `next_batch` support,
+2. Prefer `model_view:true` on claim, `resume_translation_batch` and `next_batch` where advertised.
+   Print `model_text` once as-is. Each JSON line starts with the first ID, then up to 10 consecutive entries.
+   Read text (= key), `[text,key]` or `[text,key,path]`. Missing path means `[]`. Keep keys with short labels.
+   Never print all `details`. Show only `details[id]` for ambiguity, exact glossary matches and rules. Reuse known terms.
+   Fall back to `compact:true` if supported, then full items. Inherit omitted targets from the batch and text from key.
+   For ambiguity check the call site or resume without either flag for examples. Flag uncertainty.
+   Keep keys and `format_specifiers`. Preserve arguments, substitutions, units, numbers, `%%`, newlines, Markdown and product names.
+3. Send every batch-local ID once with batch_id. Use `locale` and `values_by_id` (decimal ID strings to text)
+   if advertised, else `translations` rows for exactly each target. Prefer ONE `submit_translation_batch` call per batch with
+   `"next_batch":{"limit":250,"lease_seconds":1800,"model_view":true,"defer_advisories":true}` when supported.
+   In one client invocation submit, save receipts, inspect diagnostics and show the next entries as above.
+   No separate preview, claim or model turn between safe steps. Never combine `next_batch` with `dry_run:true`.
+4. Inspect `rejected`, `warnings` and `guidance.issues` even on the last batch. Rejection prevents write and claim.
+   Fix the whole batch. On `review_required:true` inspect advisories before retrying. Only a deferred model-view
+   commit replaces `guidance.issues` with `guidance.issue_counts` by code. Warnings stay intact.
+   On `committed:true` continue until `next_batch.batch_id:null` and `item_count:0` or empty items. Without `next_batch`,
    preview with `dry_run:true`, inspect diagnostics, commit with `dry_run:false` and claim separately. Keep commit receipts.
-   Only for exact reconciliation, append private JSONL per confirmed write with
-   `file, locale, key, path, status, value`. Keep corrections and uncertain outcomes separate.
+   Only for exact reconciliation, split nonempty `model_text` on literal LF (never pipes), JSON-parse each line and append
+   private JSONL per confirmed write with `file, locale, key, path, status, value`. Separate corrections and uncertain outcomes.
 5. Check status near expiry. On `committed:true` with `next_error` or `lease_warning`, check status
    and never resubmit. After a lost reply or directory sync failure check status and verify affected values via `get_key`.
    Match your own receipt before `resume_translation_batch` or `release_translation_batch`.

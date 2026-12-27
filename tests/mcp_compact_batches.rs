@@ -475,3 +475,6 @@ fn advance_pauses_for_each_advisory_and_preserves_it_on_explicit_retry() {
         );
     });
 }
+
+#[path = "mcp_compact_batches/model_view.rs"]
+mod model_view;

@@ -6,6 +6,9 @@ use serde::Deserialize;
 use std::collections::BTreeMap;
 
 mod compact;
+mod model_view;
+
+use model_view::View;
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -21,6 +24,10 @@ struct Claim {
     /// Omit examples, repeated text and a shared single target from items.
     #[serde(default)]
     compact: bool,
+    /// Replace items with model_text (JSON lines of first ID and up to ten entries),
+    /// item_count and sparse details by ID. Takes precedence over compact.
+    #[serde(default)]
+    model_view: bool,
 }
 
 fn default_problem_limit() -> usize {
@@ -73,6 +80,10 @@ struct Resume {
     /// Omit examples, repeated text and a shared single target from items.
     #[serde(default)]
     compact: bool,
+    /// Replace items with model_text (JSON lines of first ID and up to ten entries),
+    /// item_count and sparse details by ID. Takes precedence over compact.
+    #[serde(default)]
+    model_view: bool,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -128,7 +139,7 @@ impl XcStringsMcpServer {
         &self,
         path: Option<String>,
         action: Action,
-        compact: bool,
+        view: View,
     ) -> Result<String, String> {
         let path = match path {
             Some(path) => path.into(),
@@ -140,7 +151,7 @@ impl XcStringsMcpServer {
                 .cloned()
                 .ok_or_else(|| crate::XcStringsError::NoActiveFile.to_string())?,
         };
-        let _guard = if action.writes_catalog() {
+        let guard = if action.writes_catalog() {
             Some(self.write_lock.lock().await)
         } else {
             None
@@ -154,13 +165,8 @@ impl XcStringsMcpServer {
         )
         .await
         .map_err(|e| e.to_string())?;
-        if compact {
-            if let Some(next) = result.get_mut("next_batch") {
-                compact::shorten(next);
-            } else {
-                compact::shorten(&mut result);
-            }
-        }
+        drop(guard);
+        view.render(&mut result);
         encode_response(&result)
     }
 }
@@ -169,7 +175,7 @@ impl XcStringsMcpServer {
 impl XcStringsMcpServer {
     #[tool(
         name = "get_translation_batch",
-        description = "Reserve missing translations across locales. Returns batch_id and numbered items with source text, targets, variation paths and guidance. With compact=true, use key for absent text and top-level targets for absent item targets. Resume without compact for examples. Empty items can mean other workers have reservations. Check progress."
+        description = "Reserve missing translations across locales. Returns batch_id and numbered items with source text, targets, variation paths and guidance. With compact=true, use key for absent text and top-level targets for absent item targets. Resume without compact for examples. With model_view=true each model_text line is [first_id,entry,...]. Entries are text, [text,key] or [text,key,path]. Check details by ID and progress for reservations."
     )]
     async fn get_translation_batch(
         &self,
@@ -182,7 +188,7 @@ impl XcStringsMcpServer {
                 limit: p.limit.unwrap_or(40),
                 lease_seconds: p.lease_seconds.unwrap_or(1800),
             },
-            p.compact,
+            View::new(p.compact, p.model_view),
         )
         .await
     }
@@ -200,7 +206,7 @@ impl XcStringsMcpServer {
                 expected_report_version: p.expected_report_version,
                 include_advisories: p.include_advisories,
             },
-            false,
+            View::Full,
         )
         .await
     }
@@ -212,12 +218,16 @@ impl XcStringsMcpServer {
         &self,
         Parameters(p): Parameters<Status>,
     ) -> Result<String, String> {
-        self.job(p.file_path, Action::Status { locales: p.locales }, false)
-            .await
+        self.job(
+            p.file_path,
+            Action::Status { locales: p.locales },
+            View::Full,
+        )
+        .await
     }
     #[tool(
         name = "resume_translation_batch",
-        description = "Recover the original items and IDs of a live batch. With compact=true, examples are omitted, missing text means key and missing item targets means top-level targets. Changed inputs require releasing the batch and translating fresh items."
+        description = "Recover the original items and IDs of a live batch. With compact=true, examples are omitted, missing text means key and missing item targets means top-level targets. model_view=true uses the same JSON lines as get_translation_batch. Release stale inputs."
     )]
     async fn resume_translation_batch(
         &self,
@@ -228,7 +238,7 @@ impl XcStringsMcpServer {
             Action::Resume {
                 batch_id: p.batch_id,
             },
-            p.compact,
+            View::new(p.compact, p.model_view),
         )
         .await
     }
@@ -245,7 +255,7 @@ impl XcStringsMcpServer {
             Action::Release {
                 batch_id: p.batch_id,
             },
-            false,
+            View::Full,
         )
         .await
     }
@@ -267,14 +277,14 @@ impl XcStringsMcpServer {
                         translations,
                         dry_run: p.dry_run,
                     },
-                    false,
+                    View::Full,
                 )
                 .await;
         };
         if p.dry_run {
             return Err("next_batch cannot be combined with dry_run=true".into());
         }
-        let compact = next_batch.compact;
+        let view = View::next(&next_batch);
         self.job(
             p.file_path,
             Action::Advance {
@@ -282,7 +292,7 @@ impl XcStringsMcpServer {
                 translations,
                 next_batch,
             },
-            compact,
+            view,
         )
         .await
     }

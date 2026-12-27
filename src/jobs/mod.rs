@@ -36,6 +36,11 @@ pub struct NextBatch {
     /// Use the compact representation for the next items.
     #[serde(default)]
     pub compact: bool,
+    /// Return model_text and details instead of items. On committed drafts
+    /// with deferred advisories, return guidance.issue_counts instead of issues.
+    // Response formatting belongs to the MCP client of the worker only.
+    #[serde(default, skip_serializing)]
+    pub model_view: bool,
     /// Save valid drafts with advisories for review. Never bypasses a rejection.
     #[serde(default)]
     pub defer_advisories: bool,

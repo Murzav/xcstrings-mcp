@@ -215,25 +215,34 @@ One request can reserve several languages, even with multiple agents sharing the
 get_translation_status → get_translation_batch → submit_translation_batch → check_translations
 ```
 
-Check `tools/list` first. If `submit_translation_batch` accepts `next_batch`, claim
-once, then submit and reserve the next work in one call per batch. For example,
-when a German batch has two items and the server supports `values_by_id`, send
+Check `tools/list` first. For drafting, prefer [`model_view:true`](TRANSLATION.md#model-view)
+where supported on `get_translation_batch`, `resume_translation_batch` and
+`submit_translation_batch.next_batch`. Print `model_text` once as-is. Each JSON
+line starts with a batch-local ID followed by up to ten consecutive entries.
+Keep the keys and consult `details` by ID for context, rules and per-item targets.
+Fall back to `compact:true` where advertised, then full items.
+
+If `submit_translation_batch` accepts `next_batch`, claim once, then submit and
+reserve more work in one call per batch. For example, a German worker with two
+items and support for `values_by_id` and model view can send
 
 ```json
-{"file_path":"Localizable.xcstrings","batch_id":"<batch_id>","locale":"de","values_by_id":{"1":"Speichern","2":"Öffnen"},"next_batch":{"limit":40,"lease_seconds":1800,"compact":true}}
+{"file_path":"Localizable.xcstrings","batch_id":"<batch_id>","locale":"de","values_by_id":{"1":"Speichern","2":"Öffnen"},"next_batch":{"limit":40,"lease_seconds":1800,"model_view":true}}
 ```
 
 `next_batch: {}` inherits the original locales and defaults to 40 keys, 1,800
-seconds, `compact:false` and `defer_advisories:false`. Never combine it with
+seconds, full items and `defer_advisories:false`. Never combine it with
 `dry_run:true`. A rejection prevents both the write and the next reservation.
 Warnings or glossary issues pause the batch by default with `committed:false`,
 `dry_run:true`, `review_required:true` and no next batch. Inspect the diagnostics,
 correct the text or retry with `defer_advisories:true` inside `next_batch`.
-This still returns advisories and enforces blocking validation.
+Only a committed model-view submission with deferred advisories replaces
+`guidance.issues` with `guidance.issue_counts` by code. Warnings are unchanged.
+For full advisory rows use `check_translations` with `include_advisories:true`.
 
-Success adds `committed:true` and a normal claim under `next_batch` to the submit
-result. Save each claim receipt and use its new ID and items. When `batch_id` is
-null and `items` is empty, check status for other reservations and blockers.
+Success adds `committed:true` and a new claim under `next_batch`. Save each
+claim receipt and use its new IDs. When `batch_id` is null and `item_count` is
+zero (or `items` is empty), check status for other reservations and blockers.
 If `next_error` or `lease_warning` accompanies `committed:true`, check status and
 never resubmit the saved batch. After a lost reply check status and verify
 affected values with `get_key`. Resume only a claim matching your own receipt.

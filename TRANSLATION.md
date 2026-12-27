@@ -13,7 +13,7 @@ missing in German and French, request `get_translation_batch` with these argumen
 {"file_path":"Localizable.xcstrings","locales":["de","fr"],"limit":40,"lease_seconds":1800}
 ```
 
-Each item includes a batch-local `id`, key, source `text`, and the exact `targets`.
+By default each item includes a batch-local `id`, key, source `text`, and the exact `targets`.
 An omitted path means the root. The key limit keeps related forms together even
 when that produces more rows. Some plural forms only need a subset of languages.
 Use the returned comment, context, substitutions, examples and glossary rules
@@ -35,12 +35,14 @@ batch. Check the finished catalog once all workers have stopped.
 
 ### Submit and reserve in one call
 
-If the live schema advertises `next_batch`, a worker can send a complete batch
-once. The server validates it in memory, commits valid drafts, and reserves
+If the live schema advertises `next_batch`, prefer a single submission per
+batch. The server validates it in memory, commits valid drafts, and reserves
 the next items for the same catalog and locales under the same registry lock.
+For example, a German worker with one item can request the next batch in
+[model view](#model-view) when supported.
 
 ```json
-{"file_path":"Localizable.xcstrings","batch_id":"<batch_id>","locale":"de","values_by_id":{"1":"Speichern"},"next_batch":{"compact":true,"limit":250,"lease_seconds":1800}}
+{"file_path":"Localizable.xcstrings","batch_id":"<batch_id>","locale":"de","values_by_id":{"1":"Speichern"},"next_batch":{"model_view":true,"limit":250,"lease_seconds":1800}}
 ```
 
 - Omit `dry_run`. A rejection saves no drafts and reserves nothing new.
@@ -48,21 +50,52 @@ the next items for the same catalog and locales under the same registry lock.
   `review_required:true`. Inspect the advisories and correct the batch, or set
   `next_batch.defer_advisories:true` to leave valid drafts for review. Blocking
   checks always apply. No draft is approved.
+- Only a commit with both `next_batch.model_view:true` and
+  `next_batch.defer_advisories:true` replaces `guidance.issues` with
+  `guidance.issue_counts`, a map of counts by code. Warnings are unchanged.
+  Rejections and review pauses retain full diagnostics. For full advisory
+  rows on the finished catalog use `check_translations` with `include_advisories:true`.
 - On `committed:true`, record the receipt. Save the new `next_batch.batch_id`
-  and expiry before interpreting fresh item IDs. Empty items with a null ID
-  end this loop. Check status for remaining reservations or blockers.
+  and expiry before interpreting fresh item IDs. A null batch ID with zero
+  entries ends this loop. Check status for remaining reservations or blockers.
 - If `next_error` or `lease_warning` accompanies a commit, check status and
   never resend that submission. A directory sync failure can leave a visible write or reservation. After that error or a lost reply verify affected values
   and active receipts before continuing. Never take over an unknown lease.
 
+### Model view
+
+For drafting, prefer `model_view:true` wherever `tools/list` advertises it on
+`get_translation_batch`, `resume_translation_batch` and inside
+`submit_translation_batch.next_batch`. It takes precedence over `compact:true`.
+The batch replaces `items` with `item_count`, `model_text` and `details`.
+Print the decoded `model_text` string once as-is. A line can look like this.
+
+```json
+[1,"Save",["Open","menu.open"],["One","count",[{"plural":"one"}]]]
+```
+
+Each JSON array starts with the first ID and holds up to ten consecutive
+entries. Here ID 1 uses “Save” for both text and key. ID 2 has distinct
+`[text,key]`. ID 3 includes a typed variation path as `[text,key,path]`,
+even when text equals key. Omitted paths mean `[]`. For exact journals,
+split nonempty `model_text` on literal LF and JSON-parse each line. There is
+no trailing LF. An empty batch has `model_text:""`, `item_count:0` and `details:{}`.
+
+A shared single target appears in top-level `targets`. Otherwise read each
+entry's `targets` in `details` under its decimal ID string. This sparse object
+is always present, even when empty. It retains other metadata such as `comment`,
+`stale`, `format_specifiers`, substitutions, context and glossary rules without
+repeating the ID, text, key or path. Show only the details needed for ambiguous
+labels, exact term matches and applicable rules. Keep the keys and format
+guidance. Resume without either flag for the original rows including examples.
+
 ### Compact batches
 
-Check `tools/list` for these optional arguments. With `compact:true` on
-`get_translation_batch` or `resume_translation_batch`, use `key` when `text` is
+If model view is unavailable, use `compact:true` where supported on claims,
+resumes and `next_batch`. Use `key` when `text` is
 absent and the top-level `targets` when the item omits them. The server lifts
 a common single target out of the items. Keys, comments, paths, format tokens,
-context and relevant terms are retained. Resume the active batch without
-compact mode for additional examples.
+context and relevant terms are retained. Older servers return full items.
 
 For a batch where every item targets only German, a worker can preview
 `submit_translation_batch` like this.

@@ -229,6 +229,18 @@ fn compact_batches_are_optional_and_submission_forms_are_exclusive() {
         schema("resume_translation_batch")["properties"]["compact"]["default"],
         false
     );
+    assert_eq!(
+        schema("get_translation_batch")["properties"]["model_view"]["default"],
+        false
+    );
+    assert_eq!(
+        schema("resume_translation_batch")["properties"]["model_view"]["default"],
+        false
+    );
+    assert_eq!(
+        schema("submit_translation_batch")["$defs"]["NextBatch"]["properties"]["model_view"]["type"],
+        "boolean"
+    );
     let validator = jsonschema::options()
         .build(schema("submit_translation_batch"))
         .unwrap();
