@@ -104,7 +104,7 @@ pub(super) fn run(store: &dyn FileStore, request: Request) -> Result<Value, XcSt
         save(&lock, &leases)?;
         return Ok(json!({"released":true,"batch_id":batch_id}));
     }
-    let mut snapshot = CatalogSnapshot::load(store, &request.catalog)?;
+    let snapshot = CatalogSnapshot::load(store, &request.catalog)?;
     if snapshot.identity != request.catalog {
         return Err(invalid("catalog identity changed"));
     }
@@ -114,69 +114,184 @@ pub(super) fn run(store: &dyn FileStore, request: Request) -> Result<Value, XcSt
         &guidance.revision,
         guidance.status,
     ))?);
-    match request.action {
-        Action::Release { .. } => Err(invalid("unexpected release")),
-        Action::Status { locales } => {
-            let plan = plan::plan(&snapshot, &guidance, &locales, &reservations(&leases), 0)?;
-            output(&plan, &leases, &locales, &glossary, &guidance)
-        }
-        Action::Check {
-            locales,
-            limit,
-            offset,
-            expected_report_version,
-            include_advisories,
-        } => super::check::run(
-            &snapshot,
-            &guidance,
-            &glossary,
-            &leases,
-            super::check::Query {
+    Job {
+        store,
+        lock,
+        leases,
+        snapshot,
+        guidance,
+        glossary,
+    }
+    .dispatch(request.action)
+}
+
+// Keep the registry lock and the verified input snapshots together throughout
+// the operation. Neither validation nor reservation needs another disk read.
+struct Job<'a> {
+    store: &'a dyn FileStore,
+    lock: job_state::Locked,
+    leases: Leases,
+    snapshot: CatalogSnapshot,
+    guidance: GuidanceSnapshot,
+    glossary: String,
+}
+
+impl Job<'_> {
+    fn dispatch(mut self, action: Action) -> Result<Value, XcStringsError> {
+        match action {
+            Action::Release { .. } => Err(invalid("unexpected release")),
+            Action::Status { locales } => {
+                let plan = plan::plan(
+                    &self.snapshot,
+                    &self.guidance,
+                    &locales,
+                    &reservations(&self.leases),
+                    0,
+                )?;
+                output(
+                    &plan,
+                    &self.leases,
+                    &locales,
+                    &self.glossary,
+                    &self.guidance,
+                )
+            }
+            Action::Check {
                 locales,
                 limit,
                 offset,
                 expected_report_version,
                 include_advisories,
-            },
-        ),
-        Action::Claim {
-            locales,
-            limit,
-            lease_seconds,
-        } => claim(
-            &lock,
-            &mut leases,
-            &snapshot,
-            &guidance,
-            &glossary,
-            Claim {
+            } => super::check::run(
+                &self.snapshot,
+                &self.guidance,
+                &self.glossary,
+                &self.leases,
+                super::check::Query {
+                    locales,
+                    limit,
+                    offset,
+                    expected_report_version,
+                    include_advisories,
+                },
+            ),
+            Action::Claim {
                 locales,
                 limit,
                 lease_seconds,
-            },
-        ),
-        Action::Resume { batch_id } => resume(&snapshot, &guidance, &glossary, &leases, &batch_id),
-        Action::Apply {
-            batch_id,
-            translations,
-            dry_run,
-        } => {
-            let lease = get(&leases, &batch_id)?;
-            apply::verify(&snapshot, lease, &glossary)?;
-            let result = apply::submit(&mut snapshot, &guidance, lease, translations, dry_run)?;
-            if !dry_run {
-                return commit(
-                    store,
-                    &lock,
-                    &mut leases,
-                    &snapshot,
-                    &guidance,
-                    &batch_id,
-                    result,
-                );
+            } => {
+                let claim = Claim {
+                    locales,
+                    limit,
+                    lease_seconds,
+                };
+                claim.validate()?;
+                let reply = reserve(
+                    &mut self.leases,
+                    &self.snapshot,
+                    &self.guidance,
+                    &self.glossary,
+                    claim,
+                )?;
+                if !reply["batch_id"].is_null()
+                    || (self.lock.bytes.is_some() && self.leases.is_empty())
+                {
+                    save(&self.lock, &self.leases)?;
+                }
+                Ok(reply)
             }
-            Ok(result.reply)
+            Action::Advance {
+                batch_id,
+                translations,
+                next_batch,
+            } => self.submit(&batch_id, translations, false, Some(next_batch)),
+            Action::Resume { batch_id } => resume(
+                &self.snapshot,
+                &self.guidance,
+                &self.glossary,
+                &self.leases,
+                &batch_id,
+            ),
+            Action::Apply {
+                batch_id,
+                translations,
+                dry_run,
+            } => self.submit(&batch_id, translations, dry_run, None),
         }
+    }
+
+    fn submit(
+        mut self,
+        batch_id: &str,
+        translations: Vec<super::Row>,
+        dry_run: bool,
+        next_batch: Option<super::NextBatch>,
+    ) -> Result<Value, XcStringsError> {
+        let lease = get(&self.leases, batch_id)?;
+        let claim = next_batch.as_ref().map(|options| Claim {
+            // Inherit the full scope, even when current rows have mixed targets.
+            locales: lease.locales.clone(),
+            limit: options.limit.unwrap_or(40),
+            lease_seconds: options.lease_seconds.unwrap_or(1800),
+        });
+        if let Some(claim) = &claim {
+            claim.validate()?;
+        }
+        apply::verify(&self.snapshot, lease, &self.glossary)?;
+        // Preview stages only in memory. Persist that exact snapshot, without reapplying rows.
+        let mut staged = apply::submit(
+            &mut self.snapshot,
+            &self.guidance,
+            lease,
+            translations,
+            dry_run || claim.is_some(),
+        )?;
+        if dry_run {
+            return Ok(staged.reply);
+        }
+        if let Some(options) = next_batch {
+            staged.reply["committed"] = json!(false);
+            if staged.accepted > 0 && staged.has_advisories && !options.defer_advisories {
+                staged.reply["review_required"] = json!(true);
+                return Ok(staged.reply);
+            }
+        }
+        self.commit(batch_id, staged, claim)
+    }
+
+    fn commit(
+        mut self,
+        batch_id: &str,
+        mut staged: apply::Submission,
+        claim: Option<Claim>,
+    ) -> Result<Value, XcStringsError> {
+        if staged.accepted == 0 {
+            if let Some(lease) = self.leases.get_mut(batch_id) {
+                lease.failures = staged.failures;
+                save(&self.lock, &self.leases)?;
+            }
+            return Ok(staged.reply);
+        }
+        job_state::write_catalog(self.store, &self.snapshot, &self.guidance)?;
+        self.leases.remove(batch_id);
+        if let Some(claim) = claim {
+            let next = reserve(
+                &mut self.leases,
+                &self.snapshot,
+                &self.guidance,
+                &self.glossary,
+                claim,
+            );
+            return Ok(finish_advance(
+                staged.reply,
+                next,
+                save(&self.lock, &self.leases),
+            ));
+        }
+        if let Err(e) = save(&self.lock, &self.leases) {
+            staged.reply["lease_warning"] = json!(e.to_string());
+        }
+        Ok(staged.reply)
     }
 }
 
@@ -203,8 +318,38 @@ struct Claim {
     lease_seconds: u64,
 }
 
-fn claim(
-    lock: &job_state::Locked,
+impl Claim {
+    fn validate(&self) -> Result<(), XcStringsError> {
+        if !(1..=10000).contains(&self.limit) || !(1..=86400).contains(&self.lease_seconds) {
+            return Err(invalid(
+                "limit must be 1..=10000 keys and lease_seconds 1..=86400",
+            ));
+        }
+        Ok(())
+    }
+}
+
+// Catalog writes are authoritative. Never advertise an unsaved reservation or
+// turn a post-write failure into an apparent failure of the original submission.
+fn finish_advance(
+    mut receipt: Value,
+    next: Result<Value, XcStringsError>,
+    saved: Result<(), XcStringsError>,
+) -> Value {
+    receipt["committed"] = json!(true);
+    receipt["dry_run"] = json!(false);
+    if let Err(error) = &saved {
+        receipt["lease_warning"] = json!(error.to_string());
+    }
+    match next {
+        Err(error) => receipt["next_error"] = json!(error.to_string()),
+        Ok(batch) if saved.is_ok() => receipt["next_batch"] = batch,
+        Ok(_) => {}
+    }
+    receipt
+}
+
+fn reserve(
     leases: &mut Leases,
     snapshot: &CatalogSnapshot,
     guidance: &GuidanceSnapshot,
@@ -215,11 +360,6 @@ fn claim(
         lease_seconds,
     }: Claim,
 ) -> Result<Value, XcStringsError> {
-    if !(1..=10000).contains(&limit) || !(1..=86400).contains(&lease_seconds) {
-        return Err(invalid(
-            "limit must be 1..=10000 keys and lease_seconds 1..=86400",
-        ));
-    }
     let mut plan = plan::plan(snapshot, guidance, &locales, &reservations(leases), limit)?;
     let mut result = output(&plan, leases, &locales, glossary, guidance)?;
     result["batch_id"] = Value::Null;
@@ -245,35 +385,8 @@ fn claim(
             },
         );
         result["active_batches"] = summary(leases, &locales, Some(glossary));
-        save(lock, leases)?;
-    } else if lock.bytes.is_some() && leases.is_empty() {
-        save(lock, leases)?;
     }
     Ok(result)
-}
-
-fn commit(
-    store: &dyn FileStore,
-    lock: &job_state::Locked,
-    leases: &mut Leases,
-    snapshot: &CatalogSnapshot,
-    guidance: &GuidanceSnapshot,
-    batch_id: &str,
-    mut result: apply::Submission,
-) -> Result<Value, XcStringsError> {
-    if result.accepted > 0 {
-        job_state::write_catalog(store, snapshot, guidance)?;
-        leases.remove(batch_id);
-        // The catalog commit is authoritative, even if lease cleanup fails.
-        if let Err(e) = save(lock, leases) {
-            result.reply["lease_warning"] = json!(e.to_string());
-        }
-    } else if let Some(l) = leases.get_mut(batch_id) {
-        l.failures = result.failures;
-        save(lock, leases)?;
-    }
-
-    Ok(result.reply)
 }
 
 #[cfg(test)]
@@ -296,5 +409,36 @@ mod tests {
         ]);
         prune(&mut leases, 20);
         assert_eq!(leases.into_keys().collect::<Vec<_>>(), ["after"]);
+    }
+    #[test]
+    fn post_commit_claim_failure_preserves_the_receipt() {
+        let reply = finish_advance(
+            json!({"accepted":3,"dry_run":true}),
+            Err(invalid("claim failed")),
+            Ok(()),
+        );
+        assert_eq!(
+            reply,
+            json!({
+                "accepted":3, "committed":true, "dry_run":false,
+                "next_error":"invalid format: claim failed"
+            })
+        );
+    }
+
+    #[test]
+    fn post_commit_save_failure_never_advertises_a_phantom_lease() {
+        let reply = finish_advance(
+            json!({"accepted":1,"dry_run":true}),
+            Ok(json!({"batch_id":"not-persisted","items":[{"key":"B"}]})),
+            Err(invalid("lease store full")),
+        );
+        assert_eq!(
+            reply,
+            json!({
+                "accepted":1, "committed":true, "dry_run":false,
+                "lease_warning":"invalid format: lease store full"
+            })
+        );
     }
 }

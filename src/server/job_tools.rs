@@ -1,5 +1,5 @@
 use super::{XcStringsMcpServer, encode_response};
-use crate::jobs::{Action, Row, dispatch_with_store};
+use crate::jobs::{Action, NextBatch, Row, dispatch_with_store};
 use rmcp::{handler::server::wrapper::Parameters, tool, tool_router};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -78,6 +78,7 @@ struct Resume {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(extend(
+    "not" = {"required":["next_batch","dry_run"],"patternProperties":{"^dry_run$":{"const":true}}},
     "if" = {"required": ["translations"]},
     "then" = {"not": {"anyOf": [{"required": ["locale"]}, {"required": ["values_by_id"]}]}},
     "else" = {"required": ["locale", "values_by_id"]}
@@ -111,6 +112,15 @@ struct Submit {
     values_by_id: Option<BTreeMap<String, String>>,
     #[serde(default)]
     dry_run: bool,
+    /// Validate, commit drafts and reserve the next batch for the same locales.
+    /// Incompatible with dry_run=true. Check committed before consuming next_batch.
+    #[serde(
+        default,
+        deserialize_with = "compact::next_batch",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(with = "NextBatch")]
+    next_batch: Option<NextBatch>,
 }
 
 impl XcStringsMcpServer {
@@ -130,7 +140,7 @@ impl XcStringsMcpServer {
                 .cloned()
                 .ok_or_else(|| crate::XcStringsError::NoActiveFile.to_string())?,
         };
-        let _guard = if matches!(action, Action::Apply { dry_run: false, .. }) {
+        let _guard = if action.writes_catalog() {
             Some(self.write_lock.lock().await)
         } else {
             None
@@ -145,7 +155,11 @@ impl XcStringsMcpServer {
         .await
         .map_err(|e| e.to_string())?;
         if compact {
-            compact::shorten(&mut result);
+            if let Some(next) = result.get_mut("next_batch") {
+                compact::shorten(next);
+            } else {
+                compact::shorten(&mut result);
+            }
         }
         encode_response(&result)
     }
@@ -237,20 +251,38 @@ impl XcStringsMcpServer {
     }
     #[tool(
         name = "submit_translation_batch",
-        description = "Submit every item once. For one shared target send locale=\"de\" with values_by_id={\"1\":\"Öffnen\"}. Otherwise send translations=[{\"id\":1,\"values\":{\"de\":\"Öffnen\"}}] with all requested targets per item. Never mix forms. dry_run validates without saving. Success atomically saves needs_review drafts. Inspect guidance and warnings."
+        description = "Submit every item once. For one shared target send locale=\"de\" with values_by_id={\"1\":\"Öffnen\"}. Otherwise send translations=[{\"id\":1,\"values\":{\"de\":\"Öffnen\"}}] with all requested targets per item. Never mix forms. dry_run validates without saving. Success atomically saves needs_review drafts. Pass next_batch to validate, save and claim in one call. Advisories pause before writing unless deferred. Inspect committed, rejected, warnings and guidance. Never resubmit a committed batch on next_error or lease_warning."
     )]
     async fn submit_translation_batch(
         &self,
         Parameters(p): Parameters<Submit>,
     ) -> Result<String, String> {
+        let translations = compact::rows(p.translations, p.locale, p.values_by_id)?;
+        let Some(next_batch) = p.next_batch else {
+            return self
+                .job(
+                    p.file_path,
+                    Action::Apply {
+                        batch_id: p.batch_id,
+                        translations,
+                        dry_run: p.dry_run,
+                    },
+                    false,
+                )
+                .await;
+        };
+        if p.dry_run {
+            return Err("next_batch cannot be combined with dry_run=true".into());
+        }
+        let compact = next_batch.compact;
         self.job(
             p.file_path,
-            Action::Apply {
+            Action::Advance {
                 batch_id: p.batch_id,
-                translations: compact::rows(p.translations, p.locale, p.values_by_id)?,
-                dry_run: p.dry_run,
+                translations,
+                next_batch,
             },
-            false,
+            compact,
         )
         .await
     }

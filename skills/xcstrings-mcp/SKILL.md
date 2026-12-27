@@ -36,85 +36,83 @@ manual edit can break Xcode's formatting and bypasses format and plural validati
 
 ## Prerequisites
 
-**Step 0 — Always run first, before anything else:**
+**Step 0.** Reuse the coordinator's verified files and schemas. Refresh only missing or stale data via `tools/list` and discovery.
 ```
 discover_files({"directory":"."})
 ```
-Returns all `.xcstrings` and legacy `.strings`/`.stringsdict` paths in the project immediately.
-Pass the same explicit `file_path` on every call when working with multiple catalogs or agents.
-Check the connected server's `tools/list` for names and argument schemas. In Codex, look up the
-available names with `ALL_TOOLS` and invoke the matching `tools` methods through
-`functions.exec` when exposed there. Other hosts may expose the tools directly.
-The examples below use unprefixed tool names.
-
-If MCP is unavailable, check `xcstrings-mcp translation --help` for the file workflow.
-If installation is needed, offer `brew install Murzav/tap/xcstrings-mcp`. Register the
-server in the current client, e.g. `codex mcp add xcstrings-mcp -- xcstrings-mcp`
-or `claude mcp add xcstrings-mcp -- xcstrings-mcp`. Do not change the user's
-configuration or replace an installed binary without their approval.
+Pass `file_path` explicitly. Examples omit prefixes. In Codex use `ALL_TOOLS` and `functions.exec` when available.
+Without MCP, check `xcstrings-mcp translation --help`. Offer `brew install Murzav/tap/xcstrings-mcp`
+and `codex mcp add xcstrings-mcp -- xcstrings-mcp` or `claude mcp add xcstrings-mcp -- xcstrings-mcp`.
+Do not change configuration or replace an installed binary without approval.
 
 ## Workflows
 
 ### Translate missing strings with batch tools
 
-When the five reservation tools below are available, pass the path directly. No preliminary parse
-is needed. A solo translator can request several locales together. Here the catalog has one
-missing item for both languages. Replace the ID and values with the actual results.
+Check status and claim once. Prefer one `submit_translation_batch` call per batch if the schema
+accepts `next_batch`. Use the actual IDs and values. Here one item is missing in both languages.
 
 ```
 get_translation_status({"file_path":"Localizable.xcstrings","locales":["de","fr"]})
 get_translation_batch({"file_path":"Localizable.xcstrings","locales":["de","fr"],"limit":40,"lease_seconds":1800})
+submit_translation_batch({"file_path":"Localizable.xcstrings","batch_id":"<returned batch_id>","translations":[{"id":1,"values":{"de":"Speichern","fr":"Enregistrer"}}],"next_batch":{}})
+```
+
+- Send each ID once for exactly its targets. Use text, key, path, context, examples and glossary.
+  Preserve format arguments and substitutions. Flag stale keys and unavailable guidance.
+- `next_batch` inherits locales. Defaults are `limit:40, lease_seconds:1800, compact:false, defer_advisories:false`.
+  Never combine it with `dry_run:true`. A rejection saves and reserves nothing new. Fix the full batch.
+- Warnings, unavailable guidance or glossary issues normally return `committed:false, dry_run:true, review_required:true`
+  without a new claim. Inspect `warnings` and `guidance.issues`, correct or retry with
+  `next_batch.defer_advisories:true` to accept valid wording. Advisories still appear.
+- On `committed:true`, continue with the returned `next_batch` until `batch_id:null, items:[]`.
+  Check status for reservations and blockers. Empty `new` is a normal placeholder.
+  `remaining` includes `reserved`. `completed` includes `pending_review`. Never auto-approve.
+- For a single batch or if `next_batch` is absent from the schema, omit it. Preview with
+  `dry_run:true`, inspect diagnostics, commit with `dry_run:false` and claim separately if needed.
+  Run the final check once drafting stops. Resume or release only your own matching receipt.
+  The examples below are separate operations for preview, recovery or abandoned work.
+```
 submit_translation_batch({"file_path":"Localizable.xcstrings","batch_id":"<returned batch_id>","translations":[{"id":1,"values":{"de":"Speichern","fr":"Enregistrer"}}],"dry_run":true})
-```
-
-- Translate each item's `text` for exactly its `targets`. Use the comment, context, examples,
-  glossary and variation path. Preserve format arguments and substitution references.
-  Flag `stale` keys. Check `glossary_status` and report unavailable guidance.
-- Send every ID exactly once. IDs are local to one batch. Inspect `rejected`, `warnings`
-  and `guidance.issues` before repeating a successful preview with `dry_run:false`.
-  Rejection leaves the entire batch uncommitted. Correct it before resubmitting.
-- Request the next batch until no items remain. Empty `new` is a normal Xcode placeholder.
-  `remaining` includes `reserved`. `completed` includes `pending_review` drafts.
-  Report blocked items, missing translations and pending reviews separately.
-  Use the final check below once drafting stops. Never auto-approve.
-- After interruption or a lost response check status. Recover your own active ID or
-  release abandoned work. Changed input or expired reservation requires fresh work.
-  Never attach old translations to new IDs without rechecking the source and context.
-
-```
 resume_translation_batch({"file_path":"Localizable.xcstrings","batch_id":"<active batch_id>"})
 release_translation_batch({"file_path":"Localizable.xcstrings","batch_id":"<abandoned batch_id>"})
 ```
 
 ### Parallel translation when delegation is authorized
 
-**Coordinator.** Discover catalogs once. Check batch tools, glossary access and initial
-`get_translation_status` across assigned locales. Start one worker per locale with its own
-MCP connection and scratch directory. Share canonical paths, glossary, project rules and Unix
-socket workers. Avoid `--no-shared-worker`, catalog copies and app edits. In Codex use
-`collaboration.spawn_agent`, `collaboration.list_agents` and `collaboration.wait_agent` when available.
+**Coordinator.** Discover catalogs once. Check schemas, glossary and initial `get_translation_status`.
+Share verified capabilities, canonical paths, glossary, project rules and Unix socket workers. Use one worker,
+MCP connection and scratch directory per locale. Avoid `--no-shared-worker`, catalog copies and app edits.
+In Codex use `collaboration.spawn_agent`, `collaboration.list_agents` and `collaboration.wait_agent` when available.
 
 **Worker prompt.** Draft only {locale} via MCP. Do not use outside services or old target copies.
 
-1. Check status for your locale in each file. Claim one active batch at a time with
-   `locales:["{locale}"]`, starting at `limit:250` keys and `lease_seconds:1800`. Check status near expiry.
-2. If advertised, use `compact:true` on claim and resume. Inherit omitted `targets` from the
-   batch and omitted `text` from `key`. An omitted path means `[]`. Keep IDs, source, key,
-   path, comments, context and relevant terms together. Resume without compact mode for examples.
-   Check ambiguous labels at the call site. Flag uncertainty. Translate each form in its screen
-   context. Preserve units, numbers, `%%`, line breaks, Markdown and product names.
-3. Use the preview and commit steps above. If advertised, replace `translations` with
-   `"locale":"de","values_by_id":{"1":"Öffnen"}` for a single locale, adapting IDs and values.
-   Use native checks for typed paths, plurals and format arguments. Avoid custom validation scripts.
-   Review advisories in context. Keep valid wording.
-4. Save the claim receipt (file, locale, batch_id, expires_at) locally on reservation. Keep
-   commit receipts. Only for exact reconciliation, append private JSONL per committed field
-   with `file, locale, key, path, status, value`. Keep corrections and unresolved outcomes
-   separate from confirmed writes. Never count previews. Check status after lost replies. If the lease
-   disappeared, verify affected values via `get_key` before retrying. Match claim receipts
-   before resuming or releasing your own leases. Never carry IDs between batches.
-5. Claim again after each commit. Finish with your own status across files. Return only counts
-   and unresolved addresses. Leave catalog checks and review queues to the coordinator.
+1. Reuse the coordinator's verified files and schemas. Repeat `discover_files` or `tools/list` only
+   if missing or stale. Check your `get_translation_status` per file before and after drafting.
+   Start with one `get_translation_batch` for `locales:["{locale}"], limit:250, lease_seconds:1800`.
+   Keep one active batch. Save each claim receipt (file, locale, batch_id, expires_at) locally.
+2. Use `compact:true` if advertised. Inherit omitted targets from the batch and text from key. Missing path means `[]`.
+   Keep key beside text, ID, path, comments, context and terms, especially for short labels.
+   Use `resume_translation_batch` without compact mode for examples. Check ambiguous labels at the call site. Flag uncertainty.
+   Preserve format arguments, substitutions, units, numbers, `%%`, newlines, Markdown and product names.
+3. Send every ID once with the current batch_id. Use `locale` and `values_by_id` (decimal ID strings
+   to text) if advertised, otherwise `translations` rows with id and values for exactly each target.
+   When supported, make ONE `submit_translation_batch` call per batch with
+   `"next_batch":{"limit":250,"lease_seconds":1800,"compact":true,"defer_advisories":true}`.
+   In one client invocation submit, save receipts and print diagnostics with the next items.
+   No separate preview, claim or model turn between safe steps. Inspect `rejected`, `warnings` and
+   `guidance.issues` immediately, including on the last batch. Native checks for paths, plurals and arguments stay strict.
+   Any rejection prevents both write and claim. Correct and resend the whole batch.
+4. On `committed:true` use the returned `next_batch` until `batch_id:null, items:[]`. IDs are batch-local.
+   On `review_required:true` inspect advisories before retrying. Without `next_batch` support,
+   preview with `dry_run:true`, inspect diagnostics, commit with `dry_run:false` and claim separately. Keep commit receipts.
+   Only for exact reconciliation, append private JSONL per confirmed write with
+   `file, locale, key, path, status, value`. Keep corrections and uncertain outcomes separate.
+5. Check status near expiry. On `committed:true` with `next_error` or `lease_warning`, check status
+   and never resubmit. After a lost reply or directory sync failure check status and verify affected values via `get_key`.
+   Match your own receipt before `resume_translation_batch` or `release_translation_batch`.
+   Reassess changed or expired inputs. Return counts and unresolved addresses only. Never auto-approve.
+   Leave catalog checks and review queues to the coordinator.
 
 ### Final check by the coordinator or solo translator
 
@@ -157,7 +155,7 @@ when local sockets are unavailable. Both modes coordinate reservations.
 ### Fallback for servers without batch tools, including 4.0.0
 
 ```
-discover_files({"directory":"."})                         // Step 0: always first
+discover_files({"directory":"."})                         // only if paths are missing or stale
 → parse_xcstrings({"file_path":"Localizable.xcstrings"}) // load into cache
 → list_locales({})                                       // get all locale codes
 → get_coverage({})                                       // see what needs work

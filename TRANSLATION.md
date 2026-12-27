@@ -33,6 +33,28 @@ again. A dry run leaves the reservation intact. Set `dry_run:false` to commit.
 Success writes `needs_review` and consumes the reservation. Repeat with the next
 batch. Check the finished catalog once all workers have stopped.
 
+### Submit and reserve in one call
+
+If the live schema advertises `next_batch`, a worker can send a complete batch
+once. The server validates it in memory, commits valid drafts, and reserves
+the next items for the same catalog and locales under the same registry lock.
+
+```json
+{"file_path":"Localizable.xcstrings","batch_id":"<batch_id>","locale":"de","values_by_id":{"1":"Speichern"},"next_batch":{"compact":true,"limit":250,"lease_seconds":1800}}
+```
+
+- Omit `dry_run`. A rejection saves no drafts and reserves nothing new.
+  Warnings, terminology issues or unavailable guidance pause the write with
+  `review_required:true`. Inspect the advisories and correct the batch, or set
+  `next_batch.defer_advisories:true` to leave valid drafts for review. Blocking
+  checks always apply. No draft is approved.
+- On `committed:true`, record the receipt. Save the new `next_batch.batch_id`
+  and expiry before interpreting fresh item IDs. Empty items with a null ID
+  end this loop. Check status for remaining reservations or blockers.
+- If `next_error` or `lease_warning` accompanies a commit, check status and
+  never resend that submission. A directory sync failure can leave a visible write or reservation. After that error or a lost reply verify affected values
+  and active receipts before continuing. Never take over an unknown lease.
+
 ### Compact batches
 
 Check `tools/list` for these optional arguments. With `compact:true` on

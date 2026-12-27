@@ -215,12 +215,35 @@ One request can reserve several languages, even with multiple agents sharing the
 get_translation_status → get_translation_batch → submit_translation_batch → check_translations
 ```
 
-For parallel work, assign one locale per worker. Use `compact: true` to omit
-examples and repeated fields. A worker can submit `locale` and `values_by_id`
-instead of repeating the target on every row. Once workers finish, run
-`check_translations` once per catalog with all target locales. Its summary and
-paged problems cover missing forms, structure, format arguments and terminology.
-Valid drafts stay pending for human review.
+Check `tools/list` first. If `submit_translation_batch` accepts `next_batch`, claim
+once, then submit and reserve the next work in one call per batch. For example,
+when a German batch has two items and the server supports `values_by_id`, send
+
+```json
+{"file_path":"Localizable.xcstrings","batch_id":"<batch_id>","locale":"de","values_by_id":{"1":"Speichern","2":"Öffnen"},"next_batch":{"limit":40,"lease_seconds":1800,"compact":true}}
+```
+
+`next_batch: {}` inherits the original locales and defaults to 40 keys, 1,800
+seconds, `compact:false` and `defer_advisories:false`. Never combine it with
+`dry_run:true`. A rejection prevents both the write and the next reservation.
+Warnings or glossary issues pause the batch by default with `committed:false`,
+`dry_run:true`, `review_required:true` and no next batch. Inspect the diagnostics,
+correct the text or retry with `defer_advisories:true` inside `next_batch`.
+This still returns advisories and enforces blocking validation.
+
+Success adds `committed:true` and a normal claim under `next_batch` to the submit
+result. Save each claim receipt and use its new ID and items. When `batch_id` is
+null and `items` is empty, check status for other reservations and blockers.
+If `next_error` or `lease_warning` accompanies `committed:true`, check status and
+never resubmit the saved batch. After a lost reply check status and verify
+affected values with `get_key`. Resume only a claim matching your own receipt.
+On older batch servers omit `next_batch`, preview, inspect diagnostics, commit
+and claim separately.
+
+For parallel work assign one locale per worker and share the verified paths and
+schemas. After workers finish, run `check_translations` once per catalog with all
+target locales. Its paged report covers missing forms, structure, format
+arguments and terminology. Valid drafts stay pending for human review.
 
 For direct edits and review, use the existing workflow.
 
@@ -252,7 +275,7 @@ Every tool carries MCP annotations (`readOnlyHint`, `destructiveHint`), so a cli
 |------|-------------|
 | `parse_xcstrings` | Parse and cache `.xcstrings` file |
 | `get_translation_batch` | Reserve missing forms and receive local IDs, context and terminology |
-| `submit_translation_batch` | Validate a complete batch by ID and save drafts atomically |
+| `submit_translation_batch` | Validate and save drafts atomically, optionally reserving the next batch |
 | `get_translation_status` | Check progress by locale or list active batches across a catalog |
 | `check_translations` | Check multiple locales in one snapshot and return totals with only problem rows |
 | `resume_translation_batch` | Retrieve an active batch after a restart |

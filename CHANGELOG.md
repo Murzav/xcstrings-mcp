@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 ## [Unreleased]
 
 ### Added
+- `submit_translation_batch` can save drafts and return the next reservation for the same locales in one call. Set `next_batch` to opt in. Warnings and glossary issues pause the write unless you choose to review them with the next items. Blocking errors always stop the batch.
 - `check_translations` reports final progress across target locales, missing or blocked forms, formatting errors, source changes and advisory counts in one read. Page through only the problems, with version checks to prevent mixing snapshots.
 - Parallel workers can request compact batches and submit a single target with `locale` and `values_by_id`. The updated translation prompts and skill assign final checks to the coordinator.
 - Reserve missing translations for multiple locales with `get_translation_batch`. Each numbered item includes its exact variation scope and available context, terminology and examples. Submit the complete batch with `submit_translation_batch` to save validated drafts.

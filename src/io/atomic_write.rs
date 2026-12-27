@@ -331,8 +331,13 @@ fn write_and_replace(
     }
     file.write_all(content.as_bytes())?;
     file.sync_all()?;
+    let parent = fs::File::open(directory)?;
     replace(temp_path, target)?;
-    fs::File::open(directory)?.sync_all()?;
+    parent.sync_all().map_err(|error| {
+        std::io::Error::new(error.kind(), format!(
+            "replacement completed but directory sync failed, durability unknown; verify file and operation status before retrying: {error}"
+        ))
+    })?;
     Ok(())
 }
 
@@ -340,6 +345,25 @@ fn write_and_replace(
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[test]
+    fn missing_sync_directory_fails_before_replacing_the_target() {
+        let dir = TempDir::new().unwrap();
+        let target = dir.path().join("App.xcstrings");
+        fs::write(&target, b"before").unwrap();
+        let result = write_and_replace(
+            &dir.path().join("draft.tmp"),
+            &target,
+            &dir.path().join("missing"),
+            "after",
+            None,
+            |from, to| Ok(fs::rename(from, to)?),
+        );
+        assert!(
+            matches!(result, Err(XcStringsError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound)
+        );
+        assert_eq!(fs::read(target).unwrap(), b"before");
+    }
 
     #[test]
     fn changed_advisory_aborts_without_creating_a_glossary_lock() {

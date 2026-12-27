@@ -23,6 +23,24 @@ pub struct Row {
     pub values: BTreeMap<String, String>,
 }
 
+/// Continue the same catalog and locale set after a guarded draft write.
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NextBatch {
+    /// Maximum keys to reserve next (default 40).
+    #[schemars(range(min = 1, max = 10000))]
+    pub limit: Option<usize>,
+    /// Seconds to reserve the next batch (default 1800).
+    #[schemars(range(min = 1, max = 86400))]
+    pub lease_seconds: Option<u64>,
+    /// Use the compact representation for the next items.
+    #[serde(default)]
+    pub compact: bool,
+    /// Save valid drafts with advisories for review. Never bypasses a rejection.
+    #[serde(default)]
+    pub defer_advisories: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
@@ -47,11 +65,25 @@ pub enum Action {
     Release {
         batch_id: String,
     },
+    Advance {
+        batch_id: String,
+        translations: Vec<Row>,
+        next_batch: NextBatch,
+    },
     Apply {
         batch_id: String,
         translations: Vec<Row>,
         dry_run: bool,
     },
+}
+
+impl Action {
+    pub(crate) fn writes_catalog(&self) -> bool {
+        matches!(
+            self,
+            Self::Apply { dry_run: false, .. } | Self::Advance { .. }
+        )
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -141,7 +173,7 @@ pub(crate) async fn execute(request: Request) -> Result<Value, XcStringsError> {
     {
         return Err(invalid("catalog identity changed; reopen the catalog"));
     }
-    let _ticket = if matches!(request.action, Action::Apply { dry_run: false, .. }) {
+    let _ticket = if request.action.writes_catalog() {
         let queue = store
             .submission_queue(&request.catalog)?
             .ok_or_else(|| invalid("submission queue unavailable"))?;

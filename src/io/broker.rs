@@ -13,7 +13,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
 use tokio::time::timeout;
 
-const VERSION: &[u8] = concat!("xcstrings-jobs/2/", env!("CARGO_PKG_VERSION")).as_bytes();
+const VERSION: &[u8] = concat!("xcstrings-jobs/3/", env!("CARGO_PKG_VERSION")).as_bytes();
 const IDLE: Duration = Duration::from_secs(30);
 const STARTUP: Duration = Duration::from_secs(10);
 const TRANSFER: Duration = Duration::from_secs(10);

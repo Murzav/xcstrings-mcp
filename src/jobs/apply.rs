@@ -72,6 +72,7 @@ pub(super) fn verify(
 pub(super) struct Submission {
     pub reply: Value,
     pub accepted: usize,
+    pub has_advisories: bool,
     pub failures: Vec<TranslationDestination>,
 }
 
@@ -138,6 +139,9 @@ pub(super) fn submit(
         &snapshot.workflow.contexts,
         &result.accepted_destinations,
     );
+    let has_advisories = !staged.warnings.is_empty()
+        || !guidance.issues.is_empty()
+        || guidance.unavailable.is_some();
     let mut failures = Vec::new();
     let mut errors = Vec::new();
     for rejection in result.rejected {
@@ -166,6 +170,7 @@ pub(super) fn submit(
     Ok(Submission {
         reply,
         accepted: result.accepted,
+        has_advisories,
         failures,
     })
 }

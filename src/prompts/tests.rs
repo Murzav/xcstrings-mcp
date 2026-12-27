@@ -116,6 +116,11 @@ fn full_translate_reserves_catalog_checks_for_the_coordinator() {
 
     let (worker, coordinator) = text.split_once("Coordinator only").unwrap();
     assert!(worker.contains("get_translation_status"));
+    assert!(worker.contains("next_batch"));
+    assert!(worker.contains("defer_advisories"));
+    assert!(worker.contains("committed"));
+    assert!(worker.contains("next_error"));
+    assert!(worker.contains("lease_warning"));
     assert!(!worker.contains("check_translations"));
     assert!(!worker.contains("get_review_queue"));
     assert!(!worker.contains("validate_translations"));

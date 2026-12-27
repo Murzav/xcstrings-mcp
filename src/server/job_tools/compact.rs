@@ -39,6 +39,20 @@ pub(super) fn provided<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
     T::deserialize(input).map(Some)
 }
 
+// Derived struct deserialization also accepts positional arrays. An unordered
+// options object is required to opt into a write or defer advisory review.
+pub(super) fn next_batch<'de, D: Deserializer<'de>>(
+    input: D,
+) -> Result<Option<super::NextBatch>, D::Error> {
+    let value = Value::deserialize(input)?;
+    if !value.is_object() {
+        return Err(serde::de::Error::custom("next_batch must be an object"));
+    }
+    serde_json::from_value(value)
+        .map(Some)
+        .map_err(serde::de::Error::custom)
+}
+
 pub(super) fn rows(
     translations: Option<Vec<Row>>,
     locale: Option<String>,
