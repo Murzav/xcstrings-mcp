@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+## [4.1.0] - 2026-12-28
+
 ### Added
 - Translation workers can request `model_view:true` when claiming, resuming or reserving the next batch. Each line of `model_text` groups up to ten entries with their keys and paths. Workers can look up context by ID and defer detailed terminology review until the final catalog check.
 - `submit_translation_batch` can save drafts and return the next reservation for the same locales in one call. Set `next_batch` to opt in. Warnings and glossary issues pause the write unless you defer advisory review. Blocking errors always stop the batch.
