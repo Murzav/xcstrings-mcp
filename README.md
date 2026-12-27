@@ -22,7 +22,7 @@ xcstrings-mcp is a small Rust process that sits between the assistant and the fi
 
 ## Features
 
-- 32 MCP tools, 8 prompts, and 12 CLI commands for the full translation lifecycle
+- 38 MCP tools, 8 prompts, and 13 CLI commands for the full translation lifecycle
 - Batch translation that fits the context window: pull 50–100 keys at a time
 - Recursive Apple plural, device, substitution, and supported chained variations, with typed paths for individual translation leaves
 - Format-argument and CLDR plural validation that follows Foundation: lost, swapped or mistyped arguments are refused, also inside plural and substitution forms and next to unspaced Chinese, Japanese or Korean text (`%lld日`)
@@ -208,7 +208,53 @@ match error {
 
 ## Usage
 
-The basic loop:
+For missing translations, pass the catalog path directly to [translation batches](TRANSLATION.md).
+One request can reserve several languages, even with multiple agents sharing the same catalog.
+
+```
+get_translation_status → get_translation_batch → submit_translation_batch → check_translations
+```
+
+Check `tools/list` first. For drafting, prefer [`model_view:true`](TRANSLATION.md#model-view)
+where supported on `get_translation_batch`, `resume_translation_batch` and
+`submit_translation_batch.next_batch`. Print `model_text` once as-is. Each JSON
+line starts with a batch-local ID followed by up to ten consecutive entries.
+Keep the keys and consult `details` by ID for context, rules and per-item targets.
+Fall back to `compact:true` where advertised, then full items.
+
+If `submit_translation_batch` accepts `next_batch`, claim once, then submit and
+reserve more work in one call per batch. For example, a German worker with two
+items and support for `values_by_id` and model view can send
+
+```json
+{"file_path":"Localizable.xcstrings","batch_id":"<batch_id>","locale":"de","values_by_id":{"1":"Speichern","2":"Öffnen"},"next_batch":{"limit":40,"lease_seconds":1800,"model_view":true}}
+```
+
+`next_batch: {}` inherits the original locales and defaults to 40 keys, 1,800
+seconds, full items and `defer_advisories:false`. Never combine it with
+`dry_run:true`. A rejection prevents both the write and the next reservation.
+Warnings or glossary issues pause the batch by default with `committed:false`,
+`dry_run:true`, `review_required:true` and no next batch. Inspect the diagnostics,
+correct the text or retry with `defer_advisories:true` inside `next_batch`.
+Only a committed model-view submission with deferred advisories replaces
+`guidance.issues` with `guidance.issue_counts` by code. Warnings are unchanged.
+For full advisory rows use `check_translations` with `include_advisories:true`.
+
+Success adds `committed:true` and a new claim under `next_batch`. Save each
+claim receipt and use its new IDs. When `batch_id` is null and `item_count` is
+zero (or `items` is empty), check status for other reservations and blockers.
+If `next_error` or `lease_warning` accompanies `committed:true`, check status and
+never resubmit the saved batch. After a lost reply check status and verify
+affected values with `get_key`. Resume only a claim matching your own receipt.
+On older batch servers omit `next_batch`, preview, inspect diagnostics, commit
+and claim separately.
+
+For parallel work assign one locale per worker and share the verified paths and
+schemas. After workers finish, run `check_translations` once per catalog with all
+target locales. Its paged report covers missing forms, structure, format
+arguments and terminology. Valid drafts stay pending for human review.
+
+For direct edits and review, use the existing workflow.
 
 1. Parse the `.xcstrings` once to cache it.
 2. Capture a finite worklist and source versions before writing.
@@ -228,7 +274,7 @@ Commit the `<catalog>.xcstrings-mcp.json` file that it creates together with the
 *.xcstrings-mcp.lock
 ```
 
-For projects with multiple `.xcstrings` files, parse each one. The server keeps them all in memory and tracks which is "active". `list_files` shows what's loaded. If the same displayed symlink is retargeted and parsed again, its obsolete canonical identity is evicted so the list contains one current entry.
+Parse only the catalogs you want in the session cache. The server keeps them all in memory and tracks which is "active". `list_files` shows what's loaded. If the same displayed symlink is retargeted and parsed again, its obsolete canonical identity is evicted so the list contains one current entry.
 
 ## Tools
 
@@ -237,6 +283,12 @@ Every tool carries MCP annotations (`readOnlyHint`, `destructiveHint`), so a cli
 | Tool | Description |
 |------|-------------|
 | `parse_xcstrings` | Parse and cache `.xcstrings` file |
+| `get_translation_batch` | Reserve missing forms and receive local IDs, context and terminology |
+| `submit_translation_batch` | Validate and save drafts atomically, optionally reserving the next batch |
+| `get_translation_status` | Check progress by locale or list active batches across a catalog |
+| `check_translations` | Check multiple locales in one snapshot and return totals with only problem rows |
+| `resume_translation_batch` | Retrieve an active batch after a restart |
+| `release_translation_batch` | Return an abandoned assignment to the queue |
 | `get_untranslated` | Get untranslated strings with batching; `format_specifiers` lists definite arguments only |
 | `submit_translations` | Validate and save drafts atomically; blocking format failures go to `rejected[]`, accepted percent-prose ambiguities to `warnings[]` |
 | `get_coverage` | Per-locale coverage statistics |
@@ -268,6 +320,30 @@ Every tool carries MCP annotations (`readOnlyHint`, `destructiveHint`), so a cli
 | `get_key` | Get all translations for a specific key across all locales |
 | `rename_key` | Rename a localization key, keeping translations, review state and context |
 | `merge_xcstrings` | Three-way semantic merge of complete catalogs with stable conflicts, resolutions, validation delta, and exact-byte CAS apply |
+
+### Large translation jobs
+
+For direct submissions without reservations, request `get_untranslated({"locale":"de","batch_size":40,"compact":true})`.
+Use the unit's `source_text` unless a leaf supplies its own. Missing `diagnostics`,
+`format_specifiers` and `substitutions` lists are empty. Keep the unit's `source_version`
+and each required leaf's exact `path`. An empty `new` value is a normal untranslated
+slot. Existing drafts still need review. The compact view omits leaf workflow tokens
+and reports `native_state` only if it differs from the effective state. Leave
+`compact` off for the full review metadata. Both views use identical validation on submit.
+
+Separate processes can translate different locales of the same catalog. Filesystem
+`submit_translations`, `submit_translation_batch` and `approve_translations` calls register in a per-catalog FIFO before validation and
+commit. Order starts at registration, not model invocation. Waiting times out after
+30 seconds. For direct `submit_translations`, a change to the same key and locale during the wait rejects the batch,
+even if it affected a different plural form. Re-read the destination before retrying.
+This does not detect a destination edit that predates submission. A source change
+still requires a fresh `expected_source_version`.
+
+The queue uses temporary hidden `*.xcstrings-mcp.lock` tickets next to the file.
+The next submission clears abandoned tickets. Leave stable lock files in place.
+Dry runs skip the queue. Other commands, older clients and external editors do not
+join it. Exact input checks run again before rename, but an editor that ignores the
+locks can still race the final rename.
 
 ### Translating Apple variations
 
@@ -446,6 +522,7 @@ xcstrings-mcp export --locale de -o out.xliff
 | `import` | Atomically import one XLIFF 1.2 scope; `--original` selects an exact file original |
 | `migrate` | Migrate legacy .strings/.stringsdict; `--table` picks one table of a directory; `--extraction-state manual` marks created keys for Xcode string symbol generation |
 | `merge` | Three-way semantic catalog merge; dry-run by default, apply with exact fingerprints and resolutions |
+| `translation <command>` | [Export, apply, resume, inspect and release JSONL jobs](TRANSLATION.md) |
 | `completions <shell>` | Generate shell completions |
 
 XLIFF unit IDs are compared after XML 1.0 attribute normalization. An Xcode

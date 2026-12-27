@@ -7,7 +7,10 @@ use tracing::info;
 use crate::error::XcStringsError;
 
 use super::atomic_write::{self, ExpectedContent};
-use super::{FilePrecondition, FileStore, legacy_files};
+use super::{FilePrecondition, FileStore, SubmissionQueue, legacy_files};
+
+mod regular;
+pub(super) use regular::read_regular;
 
 pub struct FsFileStore {
     max_file_size: u64,
@@ -91,10 +94,6 @@ impl FsFileStore {
         Ok(canonical)
     }
 
-    fn strip_bom(content: &str) -> &str {
-        content.strip_prefix('\u{feff}').unwrap_or(content)
-    }
-
     fn conditional_identity(&self, path: &Path) -> Result<PathBuf, XcStringsError> {
         let canonical = self.validate_path(path)?;
         if path.extension().and_then(|value| value.to_str()) == Some("xcstrings") {
@@ -141,47 +140,31 @@ fn reject_reserved_sidecar(path: &Path) -> Result<(), XcStringsError> {
 }
 
 impl FileStore for FsFileStore {
+    fn job_file_limit(&self) -> Option<u64> {
+        Some(self.max_file_size)
+    }
+    fn submission_queue(&self, path: &Path) -> Result<Option<SubmissionQueue>, XcStringsError> {
+        Ok(Some(SubmissionQueue(self.validate_path(path)?)))
+    }
     fn file_identity(&self, path: &Path) -> Result<PathBuf, XcStringsError> {
         self.validate_path(path)
     }
 
     fn read(&self, path: &Path) -> Result<String, XcStringsError> {
-        let canonical = self.validate_path(path)?;
-
-        if !canonical.exists() {
-            return Err(XcStringsError::FileNotFound { path: canonical });
+        let mut content = String::from_utf8(self.read_bytes(path)?).map_err(|_| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "stream did not contain valid UTF-8",
+            )
+        })?;
+        if content.starts_with('\u{feff}') {
+            content.drain(..3);
         }
-
-        let metadata = fs::metadata(&canonical)?;
-        let size = metadata.len();
-        if size > self.max_file_size {
-            return Err(XcStringsError::FileTooLarge {
-                size_mb: size / (1024 * 1024),
-                max_mb: self.max_file_size / (1024 * 1024),
-            });
-        }
-
-        let content = fs::read_to_string(&canonical)?;
-        Ok(Self::strip_bom(&content).to_string())
+        Ok(content)
     }
 
     fn read_bytes(&self, path: &Path) -> Result<Vec<u8>, XcStringsError> {
-        let canonical = self.validate_path(path)?;
-
-        if !canonical.exists() {
-            return Err(XcStringsError::FileNotFound { path: canonical });
-        }
-
-        let metadata = fs::metadata(&canonical)?;
-        let size = metadata.len();
-        if size > self.max_file_size {
-            return Err(XcStringsError::FileTooLarge {
-                size_mb: size / (1024 * 1024),
-                max_mb: self.max_file_size / (1024 * 1024),
-            });
-        }
-
-        Ok(fs::read(&canonical)?)
+        read_regular(&self.validate_path(path)?, self.max_file_size)
     }
 
     fn check_writable_size(&self, path: &Path, content: &str) -> Result<(), XcStringsError> {
@@ -247,7 +230,7 @@ impl FileStore for FsFileStore {
                 expected: input.expected,
             })
             .collect::<Vec<_>>();
-        atomic_write::write_guarded(&canonical, content, expected, &guards)
+        atomic_write::write_guarded(&canonical, content, expected, &guards, None)
     }
 
     fn lproj_files(&self, root: &Path) -> Result<Vec<PathBuf>, XcStringsError> {
@@ -495,3 +478,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod input_tests;

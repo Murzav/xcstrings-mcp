@@ -113,9 +113,9 @@ impl GuidanceSnapshot {
         destinations: &[TranslationDestination],
     ) -> GuidanceReport {
         let mut report = self.report();
-        let Some(document) = &self.document else {
+        if self.document.is_none() {
             return report;
-        };
+        }
         let mut seen = HashSet::new();
         for destination in destinations {
             if !seen.insert((&destination.key, &destination.locale, &destination.path)) {
@@ -137,37 +137,57 @@ impl GuidanceSnapshot {
             else {
                 continue;
             };
-            let resolved =
-                match context::resolve_context(contexts, &destination.key, &destination.path) {
-                    Ok(resolved) => resolved,
-                    Err(issues) => {
-                        report.status = GuidanceStatus::Unavailable;
-                        report.unavailable = Some(GuidanceDiagnostic {
-                            code: "context_qa_unavailable".into(),
-                            detail: issues
-                                .iter()
-                                .map(|i| i.detail.as_str())
-                                .collect::<Vec<_>>()
-                                .join("; "),
-                        });
-                        continue;
-                    }
-                };
-            let checked = glossary::check_terminology(
-                document,
-                &glossary::TerminologyInput {
-                    key: &destination.key,
-                    source_locale: &catalog.source_language,
-                    target_locale: &destination.locale,
-                    path: &destination.path,
-                    source_text: &leaf.source_text,
-                    target_text: leaf.value.as_deref(),
-                    context: &resolved,
-                },
+            self.check_leaf(
+                catalog,
+                contexts,
+                &destination.key,
+                &destination.locale,
+                leaf,
+                &mut report,
             );
-            report.issues.extend(checked.issues);
         }
         report
+    }
+    pub(crate) fn check_leaf(
+        &self,
+        catalog: &XcStringsFile,
+        contexts: &CatalogContexts,
+        key: &str,
+        locale: &str,
+        leaf: &crate::model::translation::TranslationLeaf,
+        report: &mut GuidanceReport,
+    ) {
+        let Some(document) = &self.document else {
+            return;
+        };
+        let resolved = match context::resolve_context(contexts, key, &leaf.path) {
+            Ok(resolved) => resolved,
+            Err(issues) => {
+                report.status = GuidanceStatus::Unavailable;
+                report.unavailable = Some(GuidanceDiagnostic {
+                    code: "context_qa_unavailable".into(),
+                    detail: issues
+                        .iter()
+                        .map(|i| i.detail.as_str())
+                        .collect::<Vec<_>>()
+                        .join("; "),
+                });
+                return;
+            }
+        };
+        let checked = glossary::check_terminology(
+            document,
+            &glossary::TerminologyInput {
+                key,
+                source_locale: &catalog.source_language,
+                target_locale: locale,
+                path: &leaf.path,
+                source_text: &leaf.source_text,
+                target_text: leaf.value.as_deref(),
+                context: &resolved,
+            },
+        );
+        report.issues.extend(checked.issues);
     }
     pub fn check_catalog(
         &self,

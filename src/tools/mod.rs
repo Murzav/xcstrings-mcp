@@ -114,8 +114,8 @@ impl FileCache {
             .iter()
             .map(|(identity, cached)| CachedFileInfo {
                 path: cached.path.clone(),
-                source_language: cached.content.source_language.clone(),
-                total_keys: cached.content.strings.len(),
+                source_language: cached.content.summary().0.to_owned(),
+                total_keys: cached.content.summary().1,
                 is_active: self.active.as_ref() == Some(identity),
             })
             .collect();
@@ -147,7 +147,7 @@ pub(crate) async fn resolve_file(
             identity,
             CachedFile {
                 path: path.clone(),
-                content: file.clone(),
+                content: parse::CachedContent::from_bytes(raw.into_bytes(), &file),
                 modified: mtime,
             },
         );
@@ -172,13 +172,13 @@ pub(crate) async fn resolve_file(
                 identity,
                 CachedFile {
                     path: path.clone(),
-                    content: file.clone(),
+                    content: parse::CachedContent::from_bytes(raw.into_bytes(), &file),
                     modified: mtime,
                 },
             );
             return Ok((path, file));
         }
-        Ok((cached.path.clone(), cached.content.clone()))
+        Ok((cached.path.clone(), cached.content.catalog()?))
     }
 }
 
@@ -250,7 +250,9 @@ mod tests {
             path.clone(),
             CachedFile {
                 path: path.clone(),
-                content: crate::service::parser::parse(SIMPLE_FIXTURE).unwrap(),
+                content: crate::service::parser::parse(SIMPLE_FIXTURE)
+                    .unwrap()
+                    .into(),
                 modified: std::time::SystemTime::now(),
             },
         );
@@ -268,7 +270,7 @@ mod tests {
                 path.clone(),
                 CachedFile {
                     path,
-                    content: fixture.clone(),
+                    content: fixture.clone().into(),
                     modified: std::time::SystemTime::now(),
                 },
             );

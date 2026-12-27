@@ -36,41 +36,135 @@ manual edit can break Xcode's formatting and bypasses format and plural validati
 
 ## Prerequisites
 
-**Step 0 — Always run first, before anything else:**
+**Step 0.** Reuse the coordinator's verified files and schemas. Refresh only missing or stale data via `tools/list` and discovery.
 ```
 discover_files({"directory":"."})
 ```
-Returns all `.xcstrings` and legacy `.strings`/`.stringsdict` paths in the project immediately.
-No need to search the filesystem. Then parse all found `.xcstrings` files upfront. The file parsed
-or imported last is the active one; with several catalogs pass `file_path` to every tool.
-
-This skill describes version 4.0 (`xcstrings-mcp --version`). Update older versions with
-`brew upgrade xcstrings-mcp` or `cargo install xcstrings-mcp`.
-
-**If xcstrings-mcp tools are unavailable**, tell the user:
-```
-xcstrings-mcp is not configured. Install and add to Claude Code:
-
-  brew install Murzav/tap/xcstrings-mcp
-  claude mcp add xcstrings-mcp -- xcstrings-mcp
-```
-
----
+Pass `file_path` explicitly. Examples omit prefixes. In Codex use `ALL_TOOLS` and `functions.exec` when available.
+Without MCP, check `xcstrings-mcp translation --help`. Offer `brew install Murzav/tap/xcstrings-mcp`
+and `codex mcp add xcstrings-mcp -- xcstrings-mcp` or `claude mcp add xcstrings-mcp -- xcstrings-mcp`.
+Do not change configuration or replace an installed binary without approval.
 
 ## Workflows
 
-### Translate entire file (parallel subagents per language)
+### Translate missing strings with batch tools
+
+Check status and claim once. Prefer `model_view:true` and one `submit_translation_batch` call per
+batch with `next_batch` where advertised. Here one item is missing in both languages.
 
 ```
-discover_files({"directory":"."})                         // Step 0: always first
+get_translation_status({"file_path":"Localizable.xcstrings","locales":["de","fr"]})
+get_translation_batch({"file_path":"Localizable.xcstrings","locales":["de","fr"],"limit":40,"lease_seconds":1800,"model_view":true})
+submit_translation_batch({"file_path":"Localizable.xcstrings","batch_id":"<returned batch_id>","translations":[{"id":1,"values":{"de":"Speichern","fr":"Enregistrer"}}],"next_batch":{"model_view":true}})
+```
+
+- Send each ID once for exactly its `details[id].targets` or shared `targets`. See worker step 2.
+  Preserve format arguments and substitutions. Flag stale keys and unavailable guidance.
+- `next_batch` inherits locales. Defaults are 40 keys, 1800 seconds, full items and advisory review.
+  Never combine it with `dry_run:true`. A rejection saves and reserves nothing new. Fix the full batch.
+- Warnings, unavailable guidance or glossary issues normally return `committed:false, dry_run:true, review_required:true`
+  without a new claim. Inspect `warnings` and `guidance.issues`, correct or retry with
+  `next_batch.defer_advisories:true` to accept valid wording. See worker step 4 for deferred issues.
+- On `committed:true`, continue with `next_batch` until `batch_id:null` and zero entries.
+  Check status for reservations and blockers. Empty `new` is a normal placeholder.
+  `remaining` includes `reserved`. `completed` includes `pending_review`. Never auto-approve.
+- For a single batch or if `next_batch` is absent from the schema, omit it. Preview with
+  `dry_run:true`, inspect diagnostics, commit with `dry_run:false` and claim separately if needed.
+  Run the final check once drafting stops. Resume or release only your own matching receipt.
+```
+submit_translation_batch({"file_path":"Localizable.xcstrings","batch_id":"<returned batch_id>","translations":[{"id":1,"values":{"de":"Speichern","fr":"Enregistrer"}}],"dry_run":true})
+resume_translation_batch({"file_path":"Localizable.xcstrings","batch_id":"<active batch_id>","model_view":true})
+release_translation_batch({"file_path":"Localizable.xcstrings","batch_id":"<abandoned batch_id>"})
+```
+
+### Parallel translation when delegation is authorized
+
+**Coordinator.** Discover catalogs once. Check schemas, glossary and initial `get_translation_status`.
+Share verified capabilities, canonical paths, glossary, project rules and Unix socket workers. Use one worker,
+MCP connection and scratch directory per locale. Avoid `--no-shared-worker`, catalog copies and app edits.
+In Codex use `collaboration.spawn_agent`, `collaboration.list_agents` and `collaboration.wait_agent` when available.
+
+**Worker prompt.** Draft only {locale} via MCP. No outside services or old target copies.
+1. Reuse verified files, schemas and glossary. Repeat `discover_files` or `tools/list` only if missing or stale.
+   Check `get_translation_status` before and after each file. Do not print receipts, status, schemas or diagnostic totals.
+   Start with one `get_translation_batch` for `locales:["{locale}"], limit:250, lease_seconds:1800`.
+   Keep one active batch. Save each claim receipt (file, locale, batch_id, expires_at) locally.
+2. Prefer `model_view:true` on claim, `resume_translation_batch` and `next_batch` where advertised.
+   Print `model_text` once as-is. Each JSON line starts with the first ID, then up to 10 consecutive entries.
+   Read text (= key), `[text,key]` or `[text,key,path]`. Missing path means `[]`. Keep keys with short labels.
+   Never print all `details`. Show only `details[id]` for ambiguity, exact glossary matches and rules. Reuse known terms.
+   Fall back to `compact:true` if supported, then full items. Inherit omitted targets from the batch and text from key.
+   For ambiguity check the call site or resume without either flag for examples. Flag uncertainty.
+   Keep keys and `format_specifiers`. Preserve arguments, substitutions, units, numbers, `%%`, newlines, Markdown and product names.
+3. Send every batch-local ID once with batch_id. Use `locale` and `values_by_id` (decimal ID strings to text)
+   if advertised, else `translations` rows for exactly each target. Prefer ONE `submit_translation_batch` call per batch with
+   `"next_batch":{"limit":250,"lease_seconds":1800,"model_view":true,"defer_advisories":true}` when supported.
+   In one client invocation submit, save receipts, inspect diagnostics and show the next entries as above.
+   No separate preview, claim or model turn between safe steps. Never combine `next_batch` with `dry_run:true`.
+4. Inspect `rejected`, `warnings` and `guidance.issues` even on the last batch. Rejection prevents write and claim.
+   Fix the whole batch. On `review_required:true` inspect advisories before retrying. Only a deferred model-view
+   commit replaces `guidance.issues` with `guidance.issue_counts` by code. Warnings stay intact.
+   On `committed:true` continue until `next_batch.batch_id:null` and `item_count:0` or empty items. Without `next_batch`,
+   preview with `dry_run:true`, inspect diagnostics, commit with `dry_run:false` and claim separately. Keep commit receipts.
+   Only for exact reconciliation, split nonempty `model_text` on literal LF (never pipes), JSON-parse each line and append
+   private JSONL per confirmed write with `file, locale, key, path, status, value`. Separate corrections and uncertain outcomes.
+5. Check status near expiry. On `committed:true` with `next_error` or `lease_warning`, check status
+   and never resubmit. After a lost reply or directory sync failure check status and verify affected values via `get_key`.
+   Match your own receipt before `resume_translation_batch` or `release_translation_batch`.
+   Reassess changed or expired inputs. Return counts and unresolved addresses only. Never auto-approve.
+   Leave catalog checks and review queues to the coordinator.
+
+### Final check by the coordinator or solo translator
+
+After all workers stop and requests settle, check catalogs sequentially, all assigned locales
+together in one report per catalog. Always pass `file_path` and the required `locales`.
+
+```
+check_translations({"file_path":"Localizable.xcstrings","locales":["de","fr"]})
+```
+
+Read `summary`, `by_locale`, `tracking` and `glossary_status`. Only `problems` are listed, including
+missing forms, reservations, blockers, failures, format errors and source changes. Check
+`empty_target` in context. Preserve intentional blank translations. Warnings and
+terminology issues are counted. Set `include_advisories:true` for their rows (default false).
+Start at `offset:0` with `limit` 1–100 (default 20). Until `next_offset` is null, use it as
+`offset` with `expected_report_version` from the first `report_version`. Keep filters fixed.
+Restart a stale report. If the tool is absent, use status, `validate_translations` and
+`get_review_queue` according to the advertised schemas.
+
+Send only problem addresses, source and diagnostics to the relevant worker. Recheck only
+changed catalogs. For exact write verification compare current values separately against
+journals by file, locale, key and path. Flag duplicate addresses. Repeated wording is fine.
+A clean report can include pending drafts. Reserve the full queue for actual review.
+
+### File workflow for large jobs
+
+```sh
+xcstrings-mcp translation export --locales de,fr --output batch.jsonl Localizable.xcstrings
+xcstrings-mcp translation apply --input batch.jsonl --dry-run Localizable.xcstrings
+xcstrings-mcp translation apply --input batch.jsonl Localizable.xcstrings
+xcstrings-mcp translation status --locales de,fr Localizable.xcstrings
+```
+
+Use a new local JSONL file for each export. Fill only `values` in each row before preview.
+Keep JSONL private. Resume with `translation export --batch-id ID --output resumed.jsonl`
+or release with `translation release --batch-id ID`, passing the same catalog.
+Use the same `--glossary-path` throughout. Use `--no-shared-worker` for direct execution
+when local sockets are unavailable. Both modes coordinate reservations.
+
+### Fallback for servers without batch tools, including 4.0.0
+
+```
+discover_files({"directory":"."})                         // only if paths are missing or stale
 → parse_xcstrings({"file_path":"Localizable.xcstrings"}) // load into cache
 → list_locales({})                                       // get all locale codes
 → get_coverage({})                                       // see what needs work
 
-// Spawn one subagent per locale simultaneously:
-Subagent per locale:
+For each locale:
   read all get_untranslated pages before writing to capture a finite worklist:
-    get_untranslated({"locale":"uk","batch_size":50})
+    get_untranslated({"locale":"uk","batch_size":40,"compact":true})
+    use compact only if listed in the tool schema, otherwise omit it
+    inherit source_text from the unit when absent on a leaf, treat omitted lists as empty
     retain each source_version; preserve existing drafts for review
     inspect leaves and diagnostics; translate each planned leaf once
     submit_translations({"translations":[{"key":"button.save","locale":"uk","expected_source_version":"<copy source_version captured with this input>","path":[],"value":"Зберегти"}]})
@@ -78,8 +172,9 @@ Subagent per locale:
   validate_translations and report get_review_queue for separate acceptance
 ```
 
-Parallelize large jobs, one subagent per locale: writes are atomic and lock-protected. Translate a
-few strings directly.
+Coordinate one writer per catalog on older servers. After a conflict, read the current
+destination and source before retrying. Never overwrite another worker's draft
+automatically. Use the full response for review tokens.
 
 Submission refuses these mistakes in strings with arguments:
 
@@ -118,7 +213,7 @@ Use `update_context` with `edits:[{"action":"set","key":"button.save","context":
 discover_files({"directory":"."})
 → parse_xcstrings({"file_path":"Localizable.xcstrings"})
 → add_locale({"locale":"uk"})                            // creates empty entries
-→ get_untranslated({"locale":"uk","batch_size":50})
+→ get_untranslated({"locale":"uk","batch_size":50})      // fallback if batch tools are unavailable
 → submit_translations({"translations":[{"key":"button.save","locale":"uk","expected_source_version":"<copy source_version captured with this input>","value":"Зберегти"}]})
 → get_review_queue({"locale":"uk"})                   // drafts await separate review
 → get_coverage({})                                      // drafts remain incomplete

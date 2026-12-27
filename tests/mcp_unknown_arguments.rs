@@ -100,7 +100,7 @@ fn every_tool_refuses_an_argument_it_does_not_declare() {
 
     let responses = session(&requests);
 
-    assert_eq!(names.len(), 32);
+    assert_eq!(names.len(), 38);
     assert_eq!(responses.len(), names.len());
     for (name, response) in names.iter().zip(&responses) {
         let message = refusal(response);
@@ -190,6 +190,127 @@ fn unknown_field_beside_a_context_edit_is_refused() {
 
     let message = refusal(&responses[0]);
     assert!(message.contains("unknown field `screen`"), "{message}");
+}
+
+#[test]
+fn check_translations_requires_targets_and_advertises_bounded_problem_pages() {
+    let tools = tools();
+    let tool = tools
+        .iter()
+        .find(|tool| tool["name"] == "check_translations")
+        .unwrap();
+    let schema = &tool["inputSchema"];
+    let fields = &schema["properties"];
+
+    assert_eq!(schema["required"], json!(["locales"]));
+    assert_eq!(fields["locales"]["minItems"], 1);
+    assert_eq!(fields["locales"]["items"]["type"], "string");
+    assert_eq!(fields["limit"]["minimum"], 1);
+    assert_eq!(fields["limit"]["maximum"], 100);
+    assert_eq!(fields["limit"]["default"], 20);
+    assert_eq!(fields["offset"]["default"], 0);
+    assert_eq!(fields["include_advisories"]["default"], false);
+    let validator = jsonschema::options().build(schema).unwrap();
+    assert!(validator.is_valid(&json!({
+        "file_path": "Localizable.xcstrings", "locales": ["de", "fr"],
+        "limit": 100, "offset": 20, "expected_report_version": "v1", "include_advisories": true
+    })));
+}
+
+#[test]
+fn compact_batches_are_optional_and_submission_forms_are_exclusive() {
+    let tools = tools();
+    let schema = |name| &tools.iter().find(|t| t["name"] == name).unwrap()["inputSchema"];
+    assert_eq!(
+        schema("get_translation_batch")["properties"]["compact"]["default"],
+        false
+    );
+    assert_eq!(
+        schema("resume_translation_batch")["properties"]["compact"]["default"],
+        false
+    );
+    assert_eq!(
+        schema("get_translation_batch")["properties"]["model_view"]["default"],
+        false
+    );
+    assert_eq!(
+        schema("resume_translation_batch")["properties"]["model_view"]["default"],
+        false
+    );
+    assert_eq!(
+        schema("submit_translation_batch")["$defs"]["NextBatch"]["properties"]["model_view"]["type"],
+        "boolean"
+    );
+    let validator = jsonschema::options()
+        .build(schema("submit_translation_batch"))
+        .unwrap();
+    assert!(
+        validator
+            .is_valid(&json!({"batch_id":"b","translations":[{"id":1,"values":{"de":"Öffnen"}}]}))
+    );
+    assert!(
+        validator.is_valid(&json!({"batch_id":"b","locale":"de","values_by_id":{"1":"Öffnen"}}))
+    );
+    for (fields, _) in invalid_submission_forms() {
+        assert!(!validator.is_valid(&fields), "{fields}");
+    }
+}
+
+fn invalid_submission_forms() -> Vec<(Value, &'static str)> {
+    let form = "provide either translations or both locale and values_by_id";
+    let id = "values_by_id requires positive decimal item IDs without leading zeros";
+    let null = "failed to deserialize parameters: invalid type: null, expected a map";
+    vec![
+        (json!({"batch_id":"b"}), form),
+        (json!({"batch_id":"b","values_by_id":{"1":"Öffnen"}}), form),
+        (json!({"batch_id":"b","locale":"de"}), form),
+        (
+            json!({"batch_id":"b","translations":[],"locale":"de"}),
+            form,
+        ),
+        (
+            json!({"batch_id":"b","translations":[],"values_by_id":{"1":"Öffnen"}}),
+            form,
+        ),
+        (
+            json!({"batch_id":"b","translations":[],"locale":"de","values_by_id":{"1":"Öffnen"}}),
+            form,
+        ),
+        (
+            json!({"batch_id":"b","locale":"de","values_by_id":{"01":"Öffnen"}}),
+            id,
+        ),
+        (
+            json!({"batch_id":"b","locale":"de","values_by_id":{"0":"Öffnen"}}),
+            id,
+        ),
+        (
+            json!({"batch_id":"b","locale":"de","values_by_id":{"+1":"Öffnen"}}),
+            id,
+        ),
+        (
+            json!({"batch_id":"b","locale":"de","values_by_id":{"-1":"Öffnen"}}),
+            id,
+        ),
+        (
+            json!({"batch_id":"b","locale":"de","values_by_id":{"":"Öffnen"}}),
+            id,
+        ),
+        (
+            json!({"batch_id":"b","locale":"de","values_by_id":null}),
+            null,
+        ),
+    ]
+}
+
+#[test]
+fn malformed_submissions_are_refused_before_dispatch() {
+    let (calls, expected): (Vec<_>, Vec<_>) = invalid_submission_forms()
+        .into_iter()
+        .map(|(form, error)| (call("submit_translation_batch", form), error))
+        .unzip();
+    let results = session(&calls);
+    assert_eq!(results.iter().map(refusal).collect::<Vec<_>>(), expected);
 }
 
 /// An omitted `dry_run` must keep meaning "preview" for the sync tool.

@@ -1,4 +1,10 @@
 mod cli;
+mod stdio;
+
+// Repeated large catalogs leave many freed small allocations resident on macOS.
+#[cfg(target_os = "macos")]
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -12,7 +18,7 @@ use tracing_subscriber::EnvFilter;
 #[command(
     name = "xcstrings-mcp",
     about = "MCP server & CLI for iOS/macOS .xcstrings (String Catalog) localization.\n\n\
-             32 MCP tools + 12 CLI commands for the full localization lifecycle:\n\
+             38 MCP tools + 13 CLI commands for the full localization lifecycle:\n\
              migrate → create → extract → translate → validate → merge → export.\n\n\
              Without a subcommand, starts the MCP server (stdio transport).\n\
              Use subcommands for direct CLI access to localization operations.",
@@ -42,6 +48,10 @@ struct Cli {
     #[arg(long, global = true)]
     json: bool,
 
+    /// Execute translation jobs directly, without starting a local catalog worker.
+    #[arg(long, global = true)]
+    no_shared_worker: bool,
+
     #[command(subcommand)]
     command: Option<cli::Command>,
 }
@@ -58,8 +68,9 @@ async fn main() -> ExitCode {
     match cli.command {
         None => {
             let store = Arc::new(xcstrings_mcp::io::fs::FsFileStore::new());
-            let server = xcstrings_mcp::XcStringsMcpServer::new(store, cli.glossary_path);
-            let transport = rmcp::transport::io::stdio();
+            let server = xcstrings_mcp::XcStringsMcpServer::new(store, cli.glossary_path)
+                .with_shared_worker(!cli.no_shared_worker);
+            let transport = stdio::transport();
             match server.serve(transport).await {
                 Ok(service) => {
                     if let Err(e) = service.waiting().await {
@@ -74,6 +85,6 @@ async fn main() -> ExitCode {
                 }
             }
         }
-        Some(cmd) => cli::run(cmd, cli.json, &cli.glossary_path),
+        Some(cmd) => cli::run(cmd, cli.json, &cli.glossary_path, !cli.no_shared_worker).await,
     }
 }

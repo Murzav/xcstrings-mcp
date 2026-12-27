@@ -149,7 +149,7 @@ pub(crate) async fn handle_import_xliff(
                 outcome.path,
                 CachedFile {
                     path,
-                    content,
+                    content: content.into(),
                     modified,
                 },
             ),

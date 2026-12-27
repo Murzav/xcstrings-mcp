@@ -23,7 +23,10 @@ use validation::validation_delta;
 pub fn fingerprint(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
 
-    let digest = Sha256::digest(bytes);
+    fingerprint_digest(Sha256::digest(bytes))
+}
+
+pub(crate) fn fingerprint_digest(digest: impl IntoIterator<Item = u8>) -> String {
     let mut result = String::with_capacity(71);
     result.push_str("sha256:");
     const HEX: &[u8; 16] = b"0123456789abcdef";

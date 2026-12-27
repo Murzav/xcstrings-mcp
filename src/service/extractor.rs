@@ -68,30 +68,31 @@ pub fn get_untranslated_multi(
     batch_size: usize,
     offset: usize,
 ) -> Result<(Vec<TranslationUnit>, usize), XcStringsError> {
-    let Some(first) = locales.first() else {
+    if locales.is_empty() {
         return Err(XcStringsError::LocaleNotFound("no locales provided".into()));
-    };
+    }
     for locale in locales {
         validate_batch(locale, batch_size)?;
     }
-    let results: Vec<_> = file
-        .strings
-        .iter()
-        .filter(|(_, e)| e.should_translate)
-        .filter_map(|(key, entry)| {
-            let locale = locales.iter().find(|locale| {
-                !assessment::assess(key, entry, &file.source_language, locale).complete()
-            })?;
-            Some(build_translation_unit(
+    let mut units = Vec::with_capacity(batch_size);
+    let mut total = 0;
+    for (key, entry) in file.strings.iter().filter(|(_, e)| e.should_translate) {
+        let Some(locale) = locales.iter().find(|locale| {
+            !assessment::assess(key, entry, &file.source_language, locale).complete()
+        }) else {
+            continue;
+        };
+        if total >= offset && units.len() < batch_size {
+            units.push(build_translation_unit(
                 key,
                 entry,
                 &file.source_language,
                 locale,
-            ))
-        })
-        .collect();
-    let _ = first;
-    Ok(page(results, batch_size, offset))
+            ));
+        }
+        total += 1;
+    }
+    Ok((units, total))
 }
 
 pub fn get_stale(

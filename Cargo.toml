@@ -1,6 +1,6 @@
 [package]
 name = "xcstrings-mcp"
-version = "4.0.0"
+version = "4.1.0"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT OR Apache-2.0"
@@ -21,8 +21,8 @@ name = "xcstrings-mcp"
 path = "src/main.rs"
 
 [dependencies]
-rmcp = { version = "3.4", features = ["server", "transport-io", "macros"] }
-tokio = { version = "1", features = ["rt", "macros", "io-std"] }
+rmcp = { version = "3.17", features = ["server", "transport-io", "macros"] }
+tokio = { version = "1", features = ["rt", "macros", "io-std", "io-util", "net", "time"] }
 serde = { version = "1.0", features = ["derive", "rc"] }
 serde_json = { version = "1.0", features = ["preserve_order", "arbitrary_precision"] }
 indexmap = { version = "2", features = ["serde"] }
@@ -63,3 +63,6 @@ codegen-units = 1
 
 [package.metadata.binstall]
 pkg-url = "{ repo }/releases/download/v{ version }/{ name }-{ target }{ archive-suffix }"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+mimalloc = "3.7.3"

@@ -8,13 +8,56 @@ use tokio::sync::Mutex;
 use crate::error::XcStringsError;
 use crate::io::FileStore;
 use crate::model::xcstrings::XcStringsFile;
-use crate::service::{formatter, parser};
+use crate::service::parser;
 use crate::tools::{FileCache, mcp_log};
 
-/// Cached parsed file, shared across tool invocations.
+/// Reuse verified bytes when available. Retain the native tree only for
+/// operations that return a parsed catalog without the serialized bytes.
+pub(crate) enum CachedContent {
+    Native(Box<XcStringsFile>),
+    Bytes {
+        bytes: Vec<u8>,
+        language: String,
+        keys: usize,
+    },
+}
+
+impl From<XcStringsFile> for CachedContent {
+    fn from(file: XcStringsFile) -> Self {
+        Self::Native(Box::new(file))
+    }
+}
+
+impl CachedContent {
+    pub fn from_bytes(bytes: Vec<u8>, file: &XcStringsFile) -> Self {
+        Self::Bytes {
+            bytes,
+            language: file.source_language.clone(),
+            keys: file.strings.len(),
+        }
+    }
+
+    pub fn summary(&self) -> (&str, usize) {
+        match self {
+            Self::Native(file) => (&file.source_language, file.strings.len()),
+            Self::Bytes { language, keys, .. } => (language, *keys),
+        }
+    }
+
+    pub fn catalog(&self) -> Result<XcStringsFile, XcStringsError> {
+        match self {
+            Self::Native(file) => Ok((**file).clone()),
+            Self::Bytes { bytes, .. } => {
+                parser::parse(crate::workflow_operation::utf8_text(bytes)?)
+            }
+        }
+    }
+}
+
+/// Cached file, shared across tool invocations.
 pub(crate) struct CachedFile {
     pub path: PathBuf,
-    pub content: XcStringsFile,
+    pub content: CachedContent,
     pub modified: SystemTime,
 }
 
@@ -47,14 +90,14 @@ pub(crate) async fn handle_parse(
     let identity = store.file_identity(&path)?;
 
     // Verify we can format (catches issues early)
-    let _ = formatter::format_xcstrings(&snapshot.catalog)?;
+    serde_json::to_writer(std::io::sink(), &snapshot.catalog)?;
 
     let mut guard = cache.lock().await;
     guard.insert(
         identity,
         CachedFile {
             path,
-            content: snapshot.catalog,
+            content: CachedContent::from_bytes(snapshot.catalog_bytes, &snapshot.catalog),
             modified: mtime,
         },
     );

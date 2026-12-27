@@ -14,19 +14,23 @@ pub(super) fn guarded(
     snapshot: &CatalogSnapshot,
     requests: &[CompletedTranslation],
 ) -> Result<TranslationValidationReport, XcStringsError> {
-    let view = workflow::inspect(
-        snapshot.identity_text()?,
-        &snapshot.catalog,
-        &snapshot.workflow,
-    )?;
+    let identity = snapshot.identity_text()?;
+    workflow::validate_inputs(identity, &snapshot.workflow)?;
     let mut report = TranslationValidationReport::default();
     let mut current = Vec::new();
     let mut original_indices = Vec::new();
     for (index, request) in requests.iter().enumerate() {
-        if view
-            .keys
-            .get(&request.key)
-            .is_some_and(|status| request.expected_source_version != status.source_version)
+        if snapshot.catalog.strings.contains_key(&request.key)
+            && request.expected_source_version
+                != workflow::source_version(
+                    identity,
+                    &request.key,
+                    &workflow::source_snapshot(
+                        &snapshot.catalog,
+                        &snapshot.workflow,
+                        &request.key,
+                    )?,
+                )
         {
             report.rejected_indices.push(index);
             report.rejected.push(submission::reject(request,"source_version_mismatch","source or authored context changed; fetch a current source_version before submitting"));
@@ -47,4 +51,41 @@ pub(super) fn guarded(
         report.rejected.push(rejection);
     }
     Ok(report)
+}
+
+/// A source version alone does not guard concurrent edits to the target.
+/// Treat a whole locale of one key as a unit (including all plural forms).
+pub(super) fn check_queued_inputs(
+    current: &CatalogSnapshot,
+    identity: &std::path::Path,
+    before: &[u8],
+    requests: &[CompletedTranslation],
+) -> Result<(), XcStringsError> {
+    let conflict = || XcStringsError::ConditionalWriteConflict {
+        path: identity.to_owned(),
+        expected_exists: true,
+        actual_exists: true,
+    };
+    if current.identity != identity {
+        return Err(conflict());
+    }
+    if current.catalog_bytes == before {
+        return Ok(());
+    }
+    let previous = crate::service::parser::parse(crate::workflow_operation::utf8_text(before)?)?;
+    for request in requests {
+        let target = |file: &crate::XcStringsFile| {
+            serde_json::to_vec(
+                &file
+                    .strings
+                    .get(&request.key)
+                    .and_then(|entry| entry.localizations.as_ref())
+                    .and_then(|locales| locales.get(&request.locale)),
+            )
+        };
+        if target(&previous)? != target(&current.catalog)? {
+            return Err(conflict());
+        }
+    }
+    Ok(())
 }

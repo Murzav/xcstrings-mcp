@@ -168,13 +168,15 @@ pub fn sidecar_path(identity: &Path) -> Result<PathBuf, XcStringsError> {
 }
 
 pub fn byte_revision(bytes: Option<&[u8]>) -> String {
-    let mut payload = Vec::with_capacity(24 + bytes.map_or(0, <[u8]>::len));
-    payload.extend_from_slice(b"xcstrings-mcp:input:v1:");
-    payload.push(u8::from(bytes.is_some()));
-    payload.extend_from_slice(bytes.unwrap_or_default());
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::new()
+        .chain_update(b"xcstrings-mcp:input:v1:")
+        .chain_update([u8::from(bytes.is_some())])
+        .chain_update(bytes.unwrap_or_default())
+        .finalize();
     format!(
         "input-v1:{}",
-        crate::service::semantic_merge::fingerprint(&payload)
+        crate::service::semantic_merge::fingerprint_digest(digest)
     )
 }
 

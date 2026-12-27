@@ -40,15 +40,21 @@ use crate::tools::{
 
 mod annotations;
 mod exchange_tools;
+mod job_tools;
 mod merge_tool;
 mod protocol;
 mod workflow_tools;
+
+fn encode_response(value: &serde_json::Value) -> Result<String, String> {
+    serde_json::to_string(value).map_err(|e| format!("serialization error: {e}"))
+}
 
 #[derive(Clone)]
 pub struct XcStringsMcpServer {
     store: Arc<dyn FileStore>,
     cache: Arc<Mutex<FileCache>>,
     write_lock: Arc<Mutex<()>>,
+    shared_worker: bool,
     glossary_path: PathBuf,
     glossary_write_lock: Arc<Mutex<()>>,
     tool_router: ToolRouter<Self>,
@@ -56,12 +62,21 @@ pub struct XcStringsMcpServer {
 }
 
 impl XcStringsMcpServer {
+    /// Enable the executable's per-catalog translation worker for job tools.
+    #[must_use]
+    pub fn with_shared_worker(mut self, enabled: bool) -> Self {
+        self.shared_worker = enabled;
+        self
+    }
+
     pub fn new(store: Arc<dyn FileStore>, glossary_path: PathBuf) -> Self {
         let mut tool_router = Self::tool_router();
         tool_router.merge(Self::merge_tool_router());
         tool_router.merge(Self::workflow_tool_router());
         tool_router.merge(Self::exchange_tool_router());
+        tool_router.merge(Self::job_tool_router());
         Self {
+            shared_worker: false,
             store,
             cache: Arc::new(Mutex::new(FileCache::new())),
             write_lock: Arc::new(Mutex::new(())),
@@ -86,8 +101,7 @@ impl XcStringsMcpServer {
         Parameters(params): Parameters<ParseParams>,
     ) -> Result<String, String> {
         match handle_parse(self.store.as_ref(), &self.cache, params).await {
-            Ok(value) => serde_json::to_string_pretty(&value)
-                .map_err(|e| format!("serialization error: {e}")),
+            Ok(value) => encode_response(&value),
             Err(e) => {
                 error!(error = %e, "parse_xcstrings failed");
                 Err(e.to_string())
@@ -98,15 +112,14 @@ impl XcStringsMcpServer {
     /// Get untranslated strings for a target locale with batching support.
     #[tool(
         name = "get_untranslated",
-        description = "List keys with incomplete translations for a locale; start here to translate. Includes plural and device keys. Each key has source_version (send as expected_source_version) and leaves; submit each leaf where required=true and complete=false, using its path. Drafts (needs_review) remain listed until approved, so read all pages before writing and do not resubmit them. Stale keys are included unmarked; check get_stale first. Keep batch_size at 40 or less: larger pages can exceed client output limits. Alternatives: get_plurals adds required plural categories, get_review_queue lists drafts to approve, get_stale lists keys removed from code."
+        description = "List keys with incomplete translations for a locale; start here to translate. Use compact=true for translation batches, omit it for review metadata. Includes plural and device keys. Each key has source_version (send as expected_source_version) and leaves; submit each leaf where required=true and complete=false, using its path. Drafts (needs_review) remain listed until approved, so read all pages before writing and do not resubmit them. Stale keys are included unmarked; check get_stale first. Keep batch_size at 40 or less: larger pages can exceed client output limits. Alternatives: get_plurals adds required plural categories, get_review_queue lists drafts to approve, get_stale lists keys removed from code."
     )]
     async fn get_untranslated(
         &self,
         Parameters(params): Parameters<GetUntranslatedParams>,
     ) -> Result<String, String> {
         match handle_get_untranslated(self.store.as_ref(), &self.cache, params).await {
-            Ok(value) => serde_json::to_string_pretty(&value)
-                .map_err(|e| format!("serialization error: {e}")),
+            Ok(value) => encode_response(&value),
             Err(e) => {
                 error!(error = %e, "get_untranslated failed");
                 Err(e.to_string())
@@ -133,8 +146,7 @@ impl XcStringsMcpServer {
         )
         .await
         {
-            Ok(value) => serde_json::to_string_pretty(&value)
-                .map_err(|e| format!("serialization error: {e}")),
+            Ok(value) => encode_response(&value),
             Err(e) => {
                 error!(error = %e, "submit_translations failed");
                 Err(e.to_string())
@@ -152,8 +164,7 @@ impl XcStringsMcpServer {
         Parameters(params): Parameters<GetCoverageParams>,
     ) -> Result<String, String> {
         match handle_get_coverage(self.store.as_ref(), &self.cache, params).await {
-            Ok(value) => serde_json::to_string_pretty(&value)
-                .map_err(|e| format!("serialization error: {e}")),
+            Ok(value) => encode_response(&value),
             Err(e) => {
                 error!(error = %e, "get_coverage failed");
                 Err(e.to_string())
@@ -171,8 +182,7 @@ impl XcStringsMcpServer {
         Parameters(params): Parameters<GetStaleParams>,
     ) -> Result<String, String> {
         match handle_get_stale(self.store.as_ref(), &self.cache, params).await {
-            Ok(value) => serde_json::to_string_pretty(&value)
-                .map_err(|e| format!("serialization error: {e}")),
+            Ok(value) => encode_response(&value),
             Err(e) => {
                 error!(error = %e, "get_stale failed");
                 Err(e.to_string())
@@ -190,8 +200,7 @@ impl XcStringsMcpServer {
         Parameters(params): Parameters<SearchKeysParams>,
     ) -> Result<String, String> {
         match handle_search_keys(self.store.as_ref(), &self.cache, params).await {
-            Ok(value) => serde_json::to_string_pretty(&value)
-                .map_err(|e| format!("serialization error: {e}")),
+            Ok(value) => encode_response(&value),
             Err(e) => {
                 error!(error = %e, "search_keys failed");
                 Err(e.to_string())
@@ -216,8 +225,7 @@ impl XcStringsMcpServer {
         )
         .await
         {
-            Ok(value) => serde_json::to_string_pretty(&value)
-                .map_err(|e| format!("serialization error: {e}")),
+            Ok(value) => encode_response(&value),
             Err(e) => {
                 error!(error = %e, "validate_translations failed");
                 Err(e.to_string())
@@ -235,8 +243,7 @@ impl XcStringsMcpServer {
         Parameters(params): Parameters<ListLocalesParams>,
     ) -> Result<String, String> {
         match handle_list_locales(self.store.as_ref(), &self.cache, params).await {
-            Ok(value) => serde_json::to_string_pretty(&value)
-                .map_err(|e| format!("serialization error: {e}")),
+            Ok(value) => encode_response(&value),
             Err(e) => {
                 error!(error = %e, "list_locales failed");
                 Err(e.to_string())
@@ -254,8 +261,7 @@ impl XcStringsMcpServer {
         Parameters(params): Parameters<AddLocaleParams>,
     ) -> Result<String, String> {
         match handle_add_locale(self.store.as_ref(), &self.cache, &self.write_lock, params).await {
-            Ok(value) => serde_json::to_string_pretty(&value)
-                .map_err(|e| format!("serialization error: {e}")),
+            Ok(value) => encode_response(&value),
             Err(e) => {
                 error!(error = %e, "add_locale failed");
                 Err(e.to_string())
@@ -274,8 +280,7 @@ impl XcStringsMcpServer {
     ) -> Result<String, String> {
         match handle_remove_locale(self.store.as_ref(), &self.cache, &self.write_lock, params).await
         {
-            Ok(value) => serde_json::to_string_pretty(&value)
-                .map_err(|e| format!("serialization error: {e}")),
+            Ok(value) => encode_response(&value),
             Err(e) => {
                 error!(error = %e, "remove_locale failed");
                 Err(e.to_string())
@@ -293,8 +298,7 @@ impl XcStringsMcpServer {
         Parameters(_params): Parameters<ListFilesParams>,
     ) -> Result<String, String> {
         match handle_list_files(&self.cache).await {
-            Ok(value) => serde_json::to_string_pretty(&value)
-                .map_err(|e| format!("serialization error: {e}")),
+            Ok(value) => encode_response(&value),
             Err(e) => {
                 error!(error = %e, "list_files failed");
                 Err(e.to_string())
@@ -312,8 +316,7 @@ impl XcStringsMcpServer {
         Parameters(params): Parameters<GetDiffParams>,
     ) -> Result<String, String> {
         match handle_get_diff(self.store.as_ref(), &self.cache, params).await {
-            Ok(value) => serde_json::to_string_pretty(&value)
-                .map_err(|e| format!("serialization error: {e}")),
+            Ok(value) => encode_response(&value),
             Err(e) => {
                 error!(error = %e, "get_diff failed");
                 Err(e.to_string())
@@ -333,8 +336,7 @@ impl XcStringsMcpServer {
         match handle_import_strings(self.store.as_ref(), &self.cache, &self.write_lock, params)
             .await
         {
-            Ok(value) => serde_json::to_string_pretty(&value)
-                .map_err(|e| format!("serialization error: {e}")),
+            Ok(value) => encode_response(&value),
             Err(e) => {
                 error!(error = %e, "import_strings failed");
                 Err(e.to_string())
@@ -352,8 +354,7 @@ impl XcStringsMcpServer {
         Parameters(params): Parameters<CreateXcStringsParams>,
     ) -> Result<String, String> {
         match handle_create_xcstrings(self.store.as_ref(), &self.cache, params).await {
-            Ok(value) => serde_json::to_string_pretty(&value)
-                .map_err(|e| format!("serialization error: {e}")),
+            Ok(value) => encode_response(&value),
             Err(e) => {
                 error!(error = %e, "create_xcstrings failed");
                 Err(e.to_string())
@@ -371,8 +372,7 @@ impl XcStringsMcpServer {
         Parameters(params): Parameters<AddKeysParams>,
     ) -> Result<String, String> {
         match handle_add_keys(self.store.as_ref(), &self.cache, &self.write_lock, params).await {
-            Ok(value) => serde_json::to_string_pretty(&value)
-                .map_err(|e| format!("serialization error: {e}")),
+            Ok(value) => encode_response(&value),
             Err(e) => {
                 error!(error = %e, "add_keys failed");
                 Err(e.to_string())
@@ -390,8 +390,7 @@ impl XcStringsMcpServer {
         Parameters(params): Parameters<DiscoverFilesParams>,
     ) -> Result<String, String> {
         match handle_discover_files(params).await {
-            Ok(value) => serde_json::to_string_pretty(&value)
-                .map_err(|e| format!("serialization error: {e}")),
+            Ok(value) => encode_response(&value),
             Err(e) => {
                 error!(error = %e, "discover_files failed");
                 Err(e.to_string())
@@ -411,8 +410,7 @@ impl XcStringsMcpServer {
         match handle_update_comments(self.store.as_ref(), &self.cache, &self.write_lock, params)
             .await
         {
-            Ok(value) => serde_json::to_string_pretty(&value)
-                .map_err(|e| format!("serialization error: {e}")),
+            Ok(value) => encode_response(&value),
             Err(e) => {
                 error!(error = %e, "update_comments failed");
                 Err(e.to_string())
@@ -430,8 +428,7 @@ impl XcStringsMcpServer {
         Parameters(params): Parameters<DeleteKeysParams>,
     ) -> Result<String, String> {
         match handle_delete_keys(self.store.as_ref(), &self.cache, &self.write_lock, params).await {
-            Ok(value) => serde_json::to_string_pretty(&value)
-                .map_err(|e| format!("serialization error: {e}")),
+            Ok(value) => encode_response(&value),
             Err(e) => {
                 error!(error = %e, "delete_keys failed");
                 Err(e.to_string())
@@ -449,8 +446,7 @@ impl XcStringsMcpServer {
         Parameters(params): Parameters<RenameKeyParams>,
     ) -> Result<String, String> {
         match handle_rename_key(self.store.as_ref(), &self.cache, &self.write_lock, params).await {
-            Ok(value) => serde_json::to_string_pretty(&value)
-                .map_err(|e| format!("serialization error: {e}")),
+            Ok(value) => encode_response(&value),
             Err(e) => {
                 error!(error = %e, "rename_key failed");
                 Err(e.to_string())
@@ -468,8 +464,7 @@ impl XcStringsMcpServer {
         Parameters(params): Parameters<GetKeyParams>,
     ) -> Result<String, String> {
         match handle_get_key(self.store.as_ref(), &self.cache, params).await {
-            Ok(value) => serde_json::to_string_pretty(&value)
-                .map_err(|e| format!("serialization error: {e}")),
+            Ok(value) => encode_response(&value),
             Err(e) => {
                 error!(error = %e, "get_key failed");
                 Err(e.to_string())
@@ -489,8 +484,7 @@ impl XcStringsMcpServer {
         match handle_delete_translations(self.store.as_ref(), &self.cache, &self.write_lock, params)
             .await
         {
-            Ok(value) => serde_json::to_string_pretty(&value)
-                .map_err(|e| format!("serialization error: {e}")),
+            Ok(value) => encode_response(&value),
             Err(e) => {
                 error!(error = %e, "delete_translations failed");
                 Err(e.to_string())

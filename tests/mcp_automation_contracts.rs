@@ -93,7 +93,7 @@ fn live_tool_schemas() -> BTreeMap<String, Value> {
         json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}),
     ]);
     let tools = responses[1]["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 32);
+    assert_eq!(tools.len(), 38);
 
     tools
         .iter()
@@ -225,7 +225,7 @@ fn shipped_skill_examples_match_live_tool_schemas() {
     let skill = include_str!("../skills/xcstrings-mcp/SKILL.md");
     let (count, violations) = validate_skill_examples(skill, &schemas);
 
-    assert_eq!(count, 75, "shipped MCP invocation coverage changed");
+    assert_eq!(count, 82, "shipped MCP invocation coverage changed");
     assert!(
         violations.is_empty(),
         "skill examples drifted from live tools/list schemas:\n{}",
@@ -373,7 +373,9 @@ fn all_eight_prompts_accept_mcp_string_arguments_over_stdio() {
     let translate_text = responses[9]["result"]["messages"][0]["content"]["text"]
         .as_str()
         .unwrap();
-    assert!(translate_text.contains("batch_size=37"));
+    assert!(translate_text.contains("get_translation_batch with locales=[\"uk\"], limit=37"));
+    assert!(translate_text.contains("submit_translation_batch"));
+    assert!(translate_text.contains("needs_review"));
 
     let cleanup_text = responses[3]["result"]["messages"][0]["content"]["text"]
         .as_str()
@@ -491,6 +493,6 @@ fn translate_batch_accepts_string_count_boundaries() {
         let text = response["result"]["messages"][0]["content"]["text"]
             .as_str()
             .unwrap();
-        assert!(text.contains(&format!("batch_size={expected_count}")));
+        assert!(text.contains(&format!("limit={expected_count}")));
     }
 }

@@ -75,7 +75,7 @@ pub(crate) async fn handle_merge_xcstrings(
         let identity = store.file_identity(&request.output_path)?;
         let cached = CachedFile {
             path: request.output_path.clone(),
-            content: execution.parsed,
+            content: execution.parsed.into(),
             modified,
         };
         cache.lock().await.replace_if_cached(identity, cached);

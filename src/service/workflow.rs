@@ -13,6 +13,7 @@ pub use document::{format_document, parse_document};
 pub use queue::review_queue;
 pub use read::{WorkflowView, inspect, leaf_status};
 pub use rename::{key_is_source_text, rename_records};
+pub(crate) use sync::applicable as pending_applies;
 pub use sync::{SourceSyncPlan, plan_checkpoint, plan_source_sync};
 pub use versions::{source_snapshot, source_version, target_version};
 
@@ -25,6 +26,13 @@ use crate::{
 };
 fn invalid(code: &str, message: impl std::fmt::Display) -> XcStringsError {
     XcStringsError::InvalidFormat(format!("{code}: {message}"))
+}
+pub(crate) fn validate_inputs(
+    identity_text: &str,
+    document: &crate::model::workflow::WorkflowDocument,
+) -> Result<(), XcStringsError> {
+    identity(identity_text)?;
+    document::validate(document)
 }
 fn identity(value: &str) -> Result<(), XcStringsError> {
     if value.is_empty() {

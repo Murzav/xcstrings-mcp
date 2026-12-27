@@ -5,7 +5,7 @@ use tokio::sync::Mutex;
 use crate::error::XcStringsError;
 use crate::guidance_operation::GuidanceSnapshot;
 use crate::io::FileStore;
-use crate::model::translation::{CompletedTranslation, SubmitResult};
+use crate::model::translation::{CompletedTranslation, DetailedSubmitResult, SubmitResult};
 use crate::service::merger;
 use crate::tools::parse::CachedFile;
 use crate::tools::submit_response;
@@ -56,53 +56,111 @@ pub(crate) async fn handle_submit_translations(
         return Err(XcStringsError::NotXcStrings { path });
     }
     let _write_guard = write_lock.lock().await;
-    let snapshot = CatalogSnapshot::load(store, &path)?;
+    let queued = if params.dry_run {
+        None
+    } else {
+        store.submission_queue(&path)?
+    };
+    let (ticket, prior) = if let Some(queue) = queued {
+        let identity = queue.identity().to_owned();
+        let before = store.read_bytes(&identity)?;
+        (Some(queue.enter().await?), Some((identity, before)))
+    } else {
+        (None, None)
+    };
+    let mut snapshot = CatalogSnapshot::load(store, &path)?;
+    if let Some((identity, before)) = prior {
+        validation::check_queued_inputs(&snapshot, &identity, &before, &params.translations)?;
+    }
     let identity = snapshot.identity.clone();
-    let validation = validation::guarded(&snapshot, &params.translations)?;
     let guidance = GuidanceSnapshot::load(store, glossary_path);
-    // The native snapshot remains immutable for both source and sidecar guards.
-    let mut file = snapshot.catalog.clone();
+    let prepared = prepare(&mut snapshot, &params)?;
+    let counts = (prepared.result.accepted, prepared.result.rejected.len());
+    let commit = !params.dry_run && counts.0 > 0;
+    let reply = response(
+        &guidance,
+        &snapshot.catalog,
+        &snapshot.workflow.contexts,
+        prepared.result,
+        prepared.warnings,
+    )?;
+    if commit {
+        let bytes = snapshot.write_catalog(store, &snapshot.catalog)?;
+        match store.modified_time(&identity) {
+            Ok(modified) => cache.lock().await.insert(
+                identity,
+                CachedFile {
+                    path,
+                    content: super::parse::CachedContent::from_bytes(bytes, &snapshot.catalog),
+                    modified,
+                },
+            ),
+            Err(error) => {
+                // The data write committed; discard stale cache state without reporting a false failure.
+                cache.lock().await.files.remove(&identity);
+                mcp_log(&format!(
+                    "Translations saved; cache invalidated because metadata could not be read: {error}"
+                ));
+            }
+        }
+    }
+    drop(ticket);
+    mcp_log(&format!("{} accepted, {} rejected", counts.0, counts.1));
+    Ok(reply)
+}
+
+/// Validate and stage a submission on a private snapshot. Only the caller commits it.
+pub(crate) fn prepare(
+    snapshot: &mut CatalogSnapshot,
+    params: &SubmitTranslationsParams,
+) -> Result<DetailedSubmitResult, XcStringsError> {
+    let validation = validation::guarded(snapshot, &params.translations)?;
+    // The original catalog and sidecar bytes remain untouched for the commit guards.
     if !params.continue_on_error && !validation.rejected.is_empty() {
-        let rejected = params
-            .translations
-            .iter()
-            .enumerate()
-            .map(|(index, request)| {
-                validation
-                    .rejected_indices
-                    .iter()
-                    .position(|rejected| *rejected == index)
-                    .and_then(|position| validation.rejected.get(position))
-                    .cloned()
-                    .unwrap_or_else(|| {
-                        crate::service::submission::reject(
-                            request,
-                            "batch_rejected",
-                            "batch rejected due to other failures",
-                        )
-                    })
+        let mut errors = vec![None; params.translations.len()];
+        for (index, reason) in validation
+            .rejected_indices
+            .into_iter()
+            .zip(validation.rejected)
+        {
+            errors[index].get_or_insert(reason);
+        }
+        let rejected = errors
+            .into_iter()
+            .zip(&params.translations)
+            .map(|(error, request)| {
+                error.unwrap_or_else(|| {
+                    crate::service::submission::reject(
+                        request,
+                        "batch_rejected",
+                        "batch rejected due to other failures",
+                    )
+                })
             })
             .collect();
-        return response(
-            &guidance,
-            &file,
-            &snapshot.workflow.contexts,
-            SubmitResult {
+        return Ok(DetailedSubmitResult {
+            result: SubmitResult {
                 rejected,
                 dry_run: params.dry_run,
                 ..Default::default()
             },
-            validation.warnings,
-        );
+            warnings: validation.warnings,
+        });
     }
-    let accepted: Vec<_> = params
-        .translations
-        .iter()
-        .enumerate()
-        .filter(|(index, _)| !validation.rejected_indices.contains(index))
-        .map(|(_, request)| request.clone())
-        .collect();
-    let mut result = merger::merge_translations(&mut file, &accepted);
+    let mut result = if validation.rejected_indices.is_empty() {
+        merger::merge_translations(&mut snapshot.catalog, &params.translations)
+    } else {
+        let rejected: std::collections::HashSet<_> =
+            validation.rejected_indices.into_iter().collect();
+        let accepted: Vec<_> = params
+            .translations
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| !rejected.contains(index))
+            .map(|(_, request)| request.clone())
+            .collect();
+        merger::merge_translations(&mut snapshot.catalog, &accepted)
+    };
     result.rejected.extend(validation.rejected);
     result.dry_run = params.dry_run;
     if !params.continue_on_error && !result.rejected.is_empty() {
@@ -121,50 +179,19 @@ pub(crate) async fn handle_submit_translations(
             ))
             })
             .collect();
-        return response(
-            &guidance,
-            &file,
-            &snapshot.workflow.contexts,
-            SubmitResult {
+        return Ok(DetailedSubmitResult {
+            result: SubmitResult {
                 rejected,
                 dry_run: params.dry_run,
                 ..Default::default()
             },
-            validation.warnings,
-        );
+            warnings: validation.warnings,
+        });
     }
-    if !params.dry_run && result.accepted > 0 {
-        snapshot.write_catalog(store, &file)?;
-        match store.modified_time(&identity) {
-            Ok(modified) => cache.lock().await.insert(
-                identity,
-                CachedFile {
-                    path,
-                    content: file.clone(),
-                    modified,
-                },
-            ),
-            Err(error) => {
-                // The data write committed; discard stale cache state without reporting a false failure.
-                cache.lock().await.files.remove(&identity);
-                mcp_log(&format!(
-                    "Translations saved; cache invalidated because metadata could not be read: {error}"
-                ));
-            }
-        }
-    }
-    mcp_log(&format!(
-        "{} accepted, {} rejected",
-        result.accepted,
-        result.rejected.len()
-    ));
-    response(
-        &guidance,
-        &file,
-        &snapshot.workflow.contexts,
+    Ok(DetailedSubmitResult {
         result,
-        validation.warnings,
-    )
+        warnings: validation.warnings,
+    })
 }
 
 #[cfg(test)]
