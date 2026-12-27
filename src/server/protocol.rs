@@ -27,7 +27,8 @@ impl ServerHandler for XcStringsMcpServer {
                  (required before other tools unless file_path is passed). \
                  create_xcstrings for new files.\n\
                  \n\
-                 TRANSLATE: get_untranslated → translate → submit_translations \
+                 BATCHES: Prefer get_translation_batch with file_path and locales for missing translations. Return all item IDs and values via submit_translation_batch. Check guidance and rejected rows. After interruption use get_translation_status and resume_translation_batch, or release_translation_batch for abandoned work. Never auto-approve drafts.\n\
+                 DIRECT TRANSLATION: get_untranslated → translate → submit_translations \
                  (use dry_run=true first). Inspect leaves and diagnostics; copy each leaf path \
                  into its submission (path=[] explicitly selects the root), with the captured expected_source_version. Accepted values are needs_review drafts; do not resubmit them to increase coverage. get_plurals covers \
                  plural/device/substitution chains. Legacy plural_forms/substitution_name \

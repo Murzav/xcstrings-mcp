@@ -34,6 +34,16 @@ const TOOLS: &[(&str, &str, Effect)] = &[
     ("get_plurals", "List plural and device work", Reads),
     ("get_review_queue", "List drafts awaiting review", Reads),
     ("get_stale", "List stale keys", Reads),
+    (
+        "get_translation_batch",
+        "Reserve missing translations",
+        Adds,
+    ),
+    (
+        "get_translation_status",
+        "Check translation progress",
+        Reads,
+    ),
     ("get_untranslated", "List untranslated strings", Reads),
     (
         "import_strings",
@@ -45,9 +55,24 @@ const TOOLS: &[(&str, &str, Effect)] = &[
     ("list_locales", "List locales", Reads),
     ("merge_xcstrings", "Three-way catalog merge", Changes),
     ("parse_xcstrings", "Open a String Catalog", Reads),
+    (
+        "release_translation_batch",
+        "Release reserved translations",
+        Changes,
+    ),
     ("remove_locale", "Remove a locale", Changes),
     ("rename_key", "Rename a key", Changes),
+    (
+        "resume_translation_batch",
+        "Recover reserved translations",
+        Reads,
+    ),
     ("search_keys", "Search keys and source text", Reads),
+    (
+        "submit_translation_batch",
+        "Save a reserved translation batch",
+        Changes,
+    ),
     ("submit_translations", "Save translation drafts", Changes),
     ("sync_source_changes", "Synchronize source changes", Changes),
     ("update_comments", "Update developer comments", Changes),

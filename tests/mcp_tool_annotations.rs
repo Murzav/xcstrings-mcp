@@ -91,10 +91,12 @@ fn every_tool_is_classified_by_what_it_does_to_files() {
             "get_plurals",
             "get_review_queue",
             "get_stale",
+            "get_translation_status",
             "get_untranslated",
             "list_files",
             "list_locales",
             "parse_xcstrings",
+            "resume_translation_batch",
             "search_keys",
             "validate_translations",
         ]
@@ -105,6 +107,7 @@ fn every_tool_is_classified_by_what_it_does_to_files() {
             "add_keys",
             "add_locale",
             "create_xcstrings",
+            "get_translation_batch",
             "import_strings"
         ]
     );
@@ -117,8 +120,10 @@ fn every_tool_is_classified_by_what_it_does_to_files() {
             "export_xliff",
             "import_xliff",
             "merge_xcstrings",
+            "release_translation_batch",
             "remove_locale",
             "rename_key",
+            "submit_translation_batch",
             "submit_translations",
             "sync_source_changes",
             "update_comments",

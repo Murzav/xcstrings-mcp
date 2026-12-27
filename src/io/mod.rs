@@ -1,3 +1,5 @@
+pub mod broker;
+pub(crate) mod job_state;
 mod submission;
 pub use submission::SubmissionQueue;
 mod atomic_write;
@@ -18,6 +20,10 @@ pub struct FilePrecondition<'a> {
 }
 
 pub trait FileStore: Send + Sync {
+    /// Opt in only for native local filesystem stores with this byte limit.
+    fn job_file_limit(&self) -> Option<u64> {
+        None
+    }
     /// Filesystem stores can serialize native translation submissions across processes.
     /// Other stores continue to rely on atomic input checks at commit.
     fn submission_queue(&self, _path: &Path) -> Result<Option<SubmissionQueue>, XcStringsError> {

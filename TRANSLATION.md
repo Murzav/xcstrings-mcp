@@ -1,0 +1,98 @@
+# Resumable translation batches
+
+Use these tools to fill missing text in a local Xcode String Catalog. The server
+assigns work and validates submissions. The client supplies translations.
+
+## MCP
+
+Pass `file_path` on every call, or parse a catalog once to select it in this session.
+Request several languages together. For example, on a one-key catalog with “Save”
+missing in German and French, request `get_translation_batch` with these arguments.
+
+```json
+{"file_path":"Localizable.xcstrings","locales":["de","fr"],"limit":40,"lease_seconds":1800}
+```
+
+Each item includes a batch-local `id`, key, source `text`, and the exact `targets`.
+An omitted path means the root. The key limit keeps related forms together even
+when that produces more rows. Some plural forms only need a subset of languages.
+Use the returned comment, context, substitutions, examples and glossary rules
+where present. Check `glossary_status`. An unavailable policy cannot verify terminology.
+Extracted stale keys carry `stale:true` so they can be reviewed separately.
+
+Submit with `submit_translation_batch`. Replace the batch ID, copy the numbered
+IDs exactly once each and supply exactly the requested languages for each item.
+
+```json
+{"file_path":"Localizable.xcstrings","batch_id":"<batch_id>","translations":[{"id":1,"values":{"de":"Speichern","fr":"Enregistrer"}}],"dry_run":true}
+```
+
+Check `rejected`, `warnings` and `guidance.issues`. A blocking validation error
+rejects the whole submission. Correct the indicated items and send the full batch
+again. A dry run leaves the reservation intact. Set `dry_run:false` to commit.
+Success writes `needs_review` and consumes the reservation. Repeat with the next
+batch. Run `validate_translations` and inspect `get_review_queue` separately.
+Approval requires explicit review and a source checkpoint.
+
+## Recovery and concurrency
+
+Call `get_translation_status` with `file_path` and `locales`. Progress counts
+individual key, locale and variation destinations.
+
+| Field | Meaning |
+| --- | --- |
+| `completed` | Already filled, including drafts waiting for review |
+| `pending_review` | Subset of completed requiring review, including existing nonempty drafts |
+| `remaining` | Missing text, including reserved work and empty Xcode `new` slots |
+| `reserved` | Subset of remaining currently assigned to workers |
+| `failed` | Destinations rejected by validation on the last real submit of active batches |
+| `blocked` | Unsupported forms or states requiring intervention |
+| `total` | Completed plus remaining plus blocked |
+| `stale_keys` | Count of stale keys, independent of the destination counts |
+
+An empty batch can mean another worker holds all remaining work. Each worker
+claims its own batch. Omit `locales` from status to list all active IDs even if
+the catalog is now malformed. After a lost response check status and the catalog
+before retrying. Use `resume_translation_batch` with the original `batch_id` and
+the same glossary path. Use `release_translation_batch` for abandoned assignments.
+Source, authored context, selected target localization or glossary changes can
+invalidate a batch. Release it and reassess the new input before submitting again.
+
+Limits are 1–10,000 keys and 1–86,400 seconds. MCP defaults to 40 keys, CLI to
+100, both to 1,800 seconds. Expiration uses Unix time. Reservations are local to
+the current OS user and canonical catalog path. The private directory
+`/tmp/xcjobs-<uid>` contains lock files, sockets and temporary assignment records
+including source text and context. Expired entries stop reserving work on the
+next operation and are discarded on the next registry update. Temporary file
+cleanup can remove assignments. Saved drafts remain in the catalog.
+
+The executable starts one serial worker per active catalog for the five batch
+tools and the translation CLI. It exits after 30 seconds idle. Existing tools
+keep their session-local caches. Use `--no-shared-worker` for direct execution
+with the same reservations, write queue and validation. External editors do
+not join the queue. The server rechecks inputs before replacing a file, but
+cannot prevent an editor from racing the final rename.
+
+## CLI
+
+```sh
+xcstrings-mcp translation export --locales de,fr --output batch.jsonl Localizable.xcstrings
+# Fill only the values object on each line. Keep the file private.
+xcstrings-mcp translation apply --input batch.jsonl --dry-run Localizable.xcstrings
+xcstrings-mcp translation apply --input batch.jsonl Localizable.xcstrings
+xcstrings-mcp translation status --locales de,fr Localizable.xcstrings
+xcstrings-mcp translation status Localizable.xcstrings
+```
+
+Export to a new `.jsonl` file or omit `--output` to stream JSONL to stdout.
+An empty export contains zero rows. A resumed export restores the original
+assignment. Keep any edits to your own JSONL file until the commit succeeds.
+
+```sh
+xcstrings-mcp translation export --batch-id "$ID" --output resumed.jsonl Localizable.xcstrings
+xcstrings-mcp translation release --batch-id "$ID" Localizable.xcstrings
+```
+
+Use the same `--glossary-path` throughout. Commands return structured results
+on stdout and errors on stderr. Exit 0 indicates success, 1 an input or runtime
+error, and 2 a validation rejection or a command-line syntax error.

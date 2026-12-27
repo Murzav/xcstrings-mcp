@@ -40,6 +40,7 @@ use crate::tools::{
 
 mod annotations;
 mod exchange_tools;
+mod job_tools;
 mod merge_tool;
 mod protocol;
 mod workflow_tools;
@@ -53,6 +54,7 @@ pub struct XcStringsMcpServer {
     store: Arc<dyn FileStore>,
     cache: Arc<Mutex<FileCache>>,
     write_lock: Arc<Mutex<()>>,
+    shared_worker: bool,
     glossary_path: PathBuf,
     glossary_write_lock: Arc<Mutex<()>>,
     tool_router: ToolRouter<Self>,
@@ -60,12 +62,21 @@ pub struct XcStringsMcpServer {
 }
 
 impl XcStringsMcpServer {
+    /// Enable the executable's per-catalog translation worker for job tools.
+    #[must_use]
+    pub fn with_shared_worker(mut self, enabled: bool) -> Self {
+        self.shared_worker = enabled;
+        self
+    }
+
     pub fn new(store: Arc<dyn FileStore>, glossary_path: PathBuf) -> Self {
         let mut tool_router = Self::tool_router();
         tool_router.merge(Self::merge_tool_router());
         tool_router.merge(Self::workflow_tool_router());
         tool_router.merge(Self::exchange_tool_router());
+        tool_router.merge(Self::job_tool_router());
         Self {
+            shared_worker: false,
             store,
             cache: Arc::new(Mutex::new(FileCache::new())),
             write_lock: Arc::new(Mutex::new(())),

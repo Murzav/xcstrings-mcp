@@ -41,25 +41,74 @@ manual edit can break Xcode's formatting and bypasses format and plural validati
 discover_files({"directory":"."})
 ```
 Returns all `.xcstrings` and legacy `.strings`/`.stringsdict` paths in the project immediately.
-No need to search the filesystem. Then parse all found `.xcstrings` files upfront. The file parsed
-or imported last is the active one; with several catalogs pass `file_path` to every tool.
+Pass the same explicit `file_path` on every call when working with multiple catalogs or agents.
+Check the connected server's actual tools and argument schemas. In Codex, look up the
+available names with `ALL_TOOLS` and invoke the matching `tools` methods through
+`functions.exec` when exposed there. Other hosts may expose the tools directly.
+The examples below use unprefixed tool names.
 
-This skill describes version 4.0 (`xcstrings-mcp --version`). Update older versions with
-`brew upgrade xcstrings-mcp` or `cargo install xcstrings-mcp`.
-
-**If xcstrings-mcp tools are unavailable**, tell the user:
-```
-xcstrings-mcp is not configured. Install and add to Claude Code:
-
-  brew install Murzav/tap/xcstrings-mcp
-  claude mcp add xcstrings-mcp -- xcstrings-mcp
-```
-
----
+If MCP is unavailable, check `xcstrings-mcp translation --help` for the file workflow.
+If installation is needed, offer `brew install Murzav/tap/xcstrings-mcp`. Register the
+server in the current client, e.g. `codex mcp add xcstrings-mcp -- xcstrings-mcp`
+or `claude mcp add xcstrings-mcp -- xcstrings-mcp`. Do not change the user's
+configuration or replace an installed binary without their approval.
 
 ## Workflows
 
-### Translate entire file (parallel subagents per language)
+### Translate missing strings with batch tools
+
+When all five batch tools are available, pass the path directly. No preliminary parse
+is needed. Request several target locales together. Here the catalog has just one
+missing item for both languages. Replace the ID and values with the actual results.
+
+```
+get_translation_status({"file_path":"Localizable.xcstrings","locales":["de","fr"]})
+get_translation_batch({"file_path":"Localizable.xcstrings","locales":["de","fr"],"limit":40,"lease_seconds":1800})
+submit_translation_batch({"file_path":"Localizable.xcstrings","batch_id":"<returned batch_id>","translations":[{"id":1,"values":{"de":"Speichern","fr":"Enregistrer"}}],"dry_run":true})
+```
+
+- Translate each item's `text` for exactly its `targets`. Use the comment, context, examples,
+  glossary and variation path. Preserve format arguments and substitution references.
+  Flag `stale` keys. Check `glossary_status` and report unavailable guidance.
+- Send every ID exactly once. IDs are local to one batch. Inspect `rejected`, `warnings`
+  and `guidance.issues` before repeating a successful preview with `dry_run:false`.
+  Rejection leaves the entire batch uncommitted. Correct it before resubmitting.
+- Request the next batch until no items remain. Empty `new` is a normal Xcode placeholder.
+  `remaining` includes `reserved`. `completed` includes `pending_review` drafts.
+  Report blocked items, missing translations and pending reviews separately.
+  Finish with `validate_translations` and `get_review_queue`. Never auto-approve.
+- After interruption or a lost response check status. Recover your own active ID or
+  release abandoned work. Changed input or expired reservation requires fresh work.
+  Never attach old translations to new IDs without rechecking the source and context.
+
+```
+resume_translation_batch({"file_path":"Localizable.xcstrings","batch_id":"<active batch_id>"})
+release_translation_batch({"file_path":"Localizable.xcstrings","batch_id":"<abandoned batch_id>"})
+```
+
+When parallel delegation is authorized, give each worker the same canonical catalog path,
+glossary path and assigned locales. In Codex use `collaboration.spawn_agent` when available,
+track assignments with `collaboration.list_agents`, and collect results with
+`collaboration.wait_agent`. Each worker claims its own batch. Do not copy one batch to
+several workers. Workers can share a locale. An empty response while others have
+reservations is a reason to check status before declaring completion.
+
+### File workflow for large jobs
+
+```sh
+xcstrings-mcp translation export --locales de,fr --output batch.jsonl Localizable.xcstrings
+xcstrings-mcp translation apply --input batch.jsonl --dry-run Localizable.xcstrings
+xcstrings-mcp translation apply --input batch.jsonl Localizable.xcstrings
+xcstrings-mcp translation status --locales de,fr Localizable.xcstrings
+```
+
+Use a new local JSONL file for each export. Fill only `values` in each row before preview.
+Keep JSONL private. Resume with `translation export --batch-id ID --output resumed.jsonl`
+or release with `translation release --batch-id ID`, passing the same catalog.
+Use the same `--glossary-path` throughout. Use `--no-shared-worker` for direct execution
+when local sockets are unavailable. Both modes coordinate reservations.
+
+### Fallback for servers without batch tools, including 4.0.0
 
 ```
 discover_files({"directory":"."})                         // Step 0: always first
@@ -67,8 +116,7 @@ discover_files({"directory":"."})                         // Step 0: always firs
 → list_locales({})                                       // get all locale codes
 → get_coverage({})                                       // see what needs work
 
-// Spawn one subagent per locale simultaneously:
-Subagent per locale:
+For each locale:
   read all get_untranslated pages before writing to capture a finite worklist:
     get_untranslated({"locale":"uk","batch_size":40,"compact":true})
     use compact only if listed in the tool schema, otherwise omit it
@@ -80,8 +128,7 @@ Subagent per locale:
   validate_translations and report get_review_queue for separate acceptance
 ```
 
-Use a separate worker per locale when parallel execution is authorized. The native
-submission queue orders writes per catalog. After a conflict, read the current
+Coordinate one writer per catalog on older servers. After a conflict, read the current
 destination and source before retrying. Never overwrite another worker's draft
 automatically. Use the full response for review tokens.
 
@@ -122,7 +169,7 @@ Use `update_context` with `edits:[{"action":"set","key":"button.save","context":
 discover_files({"directory":"."})
 → parse_xcstrings({"file_path":"Localizable.xcstrings"})
 → add_locale({"locale":"uk"})                            // creates empty entries
-→ get_untranslated({"locale":"uk","batch_size":50})
+→ get_untranslated({"locale":"uk","batch_size":50})      // fallback if batch tools are unavailable
 → submit_translations({"translations":[{"key":"button.save","locale":"uk","expected_source_version":"<copy source_version captured with this input>","value":"Зберегти"}]})
 → get_review_queue({"locale":"uk"})                   // drafts await separate review
 → get_coverage({})                                      // drafts remain incomplete

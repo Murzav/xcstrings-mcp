@@ -9,6 +9,7 @@ mod merge_cmd;
 mod migrate;
 mod search;
 mod stale;
+mod translation;
 mod validate;
 
 use std::path::PathBuf;
@@ -180,6 +181,13 @@ This is not a multi-file atomic snapshot; base/current/incoming are fingerprinte
         #[arg(long, default_value_t = 50)]
         conflict_limit: usize,
     },
+    /// Reserve, export and apply multi-locale translation jobs as JSON Lines
+    Translation {
+        #[command(subcommand)]
+        command: translation::Command,
+    },
+    #[command(name = "__translation-worker", hide = true)]
+    Worker { catalog: PathBuf },
     /// Generate shell completions
     Completions {
         /// Shell to generate completions for (bash, zsh, fish, elvish, powershell)
@@ -187,7 +195,12 @@ This is not a multi-file atomic snapshot; base/current/incoming are fingerprinte
     },
 }
 
-pub fn run(cmd: Command, json: bool, glossary_path: &std::path::Path) -> ExitCode {
+pub async fn run(
+    cmd: Command,
+    json: bool,
+    glossary_path: &std::path::Path,
+    shared: bool,
+) -> ExitCode {
     match cmd {
         Command::Info { file } => info::run(file, json),
         Command::Coverage { file, locale } => coverage::run(file, locale, json),
@@ -286,6 +299,13 @@ pub fn run(cmd: Command, json: bool, glossary_path: &std::path::Path) -> ExitCod
             conflict_limit,
             json,
         ),
+        Command::Translation { command } => {
+            translation::run(command, json, glossary_path, shared).await
+        }
+        Command::Worker { catalog } => match xcstrings_mcp::io::broker::serve(catalog).await {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => common::handle_error(error),
+        },
         Command::Completions { shell } => completions::run_shell(shell),
     }
 }

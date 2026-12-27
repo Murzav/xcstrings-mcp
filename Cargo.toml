@@ -21,8 +21,8 @@ name = "xcstrings-mcp"
 path = "src/main.rs"
 
 [dependencies]
-rmcp = { version = "3.4", features = ["server", "transport-io", "macros"] }
-tokio = { version = "1", features = ["rt", "macros", "io-std"] }
+rmcp = { version = "3.17", features = ["server", "transport-io", "macros"] }
+tokio = { version = "1", features = ["rt", "macros", "io-std", "io-util", "net", "time"] }
 serde = { version = "1.0", features = ["derive", "rc"] }
 serde_json = { version = "1.0", features = ["preserve_order", "arbitrary_precision"] }
 indexmap = { version = "2", features = ["serde"] }

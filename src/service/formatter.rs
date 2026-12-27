@@ -40,15 +40,76 @@ pub fn fixup_colon_spacing(json: &str) -> String {
     result
 }
 
-/// Serializes an `XcStringsFile` to Xcode-compatible JSON with
-/// `" : "` colon spacing and a trailing newline.
-pub fn format_xcstrings(file: &XcStringsFile) -> Result<String, XcStringsError> {
-    let json = serde_json::to_string_pretty(file)?;
-    let mut formatted = fixup_colon_spacing(&json);
-    if !formatted.ends_with('\n') {
-        formatted.push('\n');
+// Delegate nesting, arrays and indentation to serde_json. Only the separator
+// differs from PrettyFormatter, so escaped and arbitrary Unicode text stays intact.
+struct XcodeFormatter(serde_json::ser::PrettyFormatter<'static>);
+
+impl serde_json::ser::Formatter for XcodeFormatter {
+    fn begin_object_value<W: ?Sized + std::io::Write>(
+        &mut self,
+        writer: &mut W,
+    ) -> std::io::Result<()> {
+        writer.write_all(b" : ")
     }
-    Ok(formatted)
+
+    fn begin_object<W: ?Sized + std::io::Write>(&mut self, writer: &mut W) -> std::io::Result<()> {
+        self.0.begin_object(writer)
+    }
+
+    fn end_object<W: ?Sized + std::io::Write>(&mut self, writer: &mut W) -> std::io::Result<()> {
+        self.0.end_object(writer)
+    }
+
+    fn begin_object_key<W: ?Sized + std::io::Write>(
+        &mut self,
+        writer: &mut W,
+        first: bool,
+    ) -> std::io::Result<()> {
+        self.0.begin_object_key(writer, first)
+    }
+
+    fn end_object_value<W: ?Sized + std::io::Write>(
+        &mut self,
+        writer: &mut W,
+    ) -> std::io::Result<()> {
+        self.0.end_object_value(writer)
+    }
+
+    fn begin_array<W: ?Sized + std::io::Write>(&mut self, writer: &mut W) -> std::io::Result<()> {
+        self.0.begin_array(writer)
+    }
+
+    fn end_array<W: ?Sized + std::io::Write>(&mut self, writer: &mut W) -> std::io::Result<()> {
+        self.0.end_array(writer)
+    }
+
+    fn begin_array_value<W: ?Sized + std::io::Write>(
+        &mut self,
+        writer: &mut W,
+        first: bool,
+    ) -> std::io::Result<()> {
+        self.0.begin_array_value(writer, first)
+    }
+
+    fn end_array_value<W: ?Sized + std::io::Write>(
+        &mut self,
+        writer: &mut W,
+    ) -> std::io::Result<()> {
+        self.0.end_array_value(writer)
+    }
+}
+
+/// Serialize directly into one Xcode-formatted buffer, including the final newline.
+pub fn format_xcstrings(file: &XcStringsFile) -> Result<String, XcStringsError> {
+    use serde::Serialize;
+    let mut buffer = Vec::new();
+    let formatter = XcodeFormatter(serde_json::ser::PrettyFormatter::new());
+    file.serialize(&mut serde_json::Serializer::with_formatter(
+        &mut buffer,
+        formatter,
+    ))?;
+    buffer.push(b'\n');
+    String::from_utf8(buffer).map_err(|error| XcStringsError::InvalidFormat(error.to_string()))
 }
 
 #[cfg(test)]
@@ -168,6 +229,32 @@ mod tests {
     fn no_strings_passthrough() {
         let input = "{ }";
         assert_eq!(fixup_colon_spacing(input), "{ }");
+    }
+
+    #[test]
+    fn native_output_preserves_colons_in_keys_values_and_nested_custom_fields() {
+        let expected = r#"{
+  "sourceLanguage" : "en",
+  "strings" : {
+    "key: 😄" : {
+      "comment" : "a\\b\\\"c: d",
+      "custom" : [
+        {},
+        [
+          ": ",
+          {
+            "url" : "https://example.test/a:b"
+          }
+        ],
+        []
+      ]
+    }
+  },
+  "version" : "1.0"
+}
+"#;
+        let catalog: XcStringsFile = serde_json::from_str(expected).unwrap();
+        assert_eq!(format_xcstrings(&catalog).unwrap(), expected);
     }
 
     #[test]

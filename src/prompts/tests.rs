@@ -20,15 +20,15 @@ fn translate_batch_returns_content() {
     let ContentBlock::Text(TextContent { ref text, .. }) = result.messages[0].content else {
         panic!("expected text")
     };
-    assert!(text.contains("uk"));
-    assert!(text.contains("10"));
-    assert!(text.contains("get_untranslated"));
-    assert!(text.contains("definite Foundation format arguments"));
-    assert!(text.contains("warnings[]"));
-    assert!(text.contains("positional reordering"));
-    assert!(text.contains("expected_source_version captured with the input key"));
-    assert!(text.contains("Each accepted submission is needs_review"));
-    assert!(text.contains("Process this captured batch once"));
+    assert!(text.contains("get_translation_batch with locales=[\"uk\"], limit=10"));
+    assert!(text.contains("format conversions, flags, width, length and precision"));
+    assert!(text.contains("Use positions for reordered arguments"));
+    assert!(text.contains("submit_translation_batch with dry_run=true"));
+    assert!(text.contains("returned batch_id"));
+    assert!(text.contains("each id once and values for exactly its targets"));
+    assert!(text.contains("warnings and guidance.issues"));
+    assert!(text.contains("Accepted drafts stay needs_review"));
+    assert!(text.contains("Stop after this batch"));
 }
 
 #[test]
@@ -214,9 +214,9 @@ fn review_prompt_asks_the_user_before_the_first_sync() {
     assert!(text.contains("resets every existing translation in ALL locales"));
 }
 
-/// Drafts stay in get_untranslated, so repeating offset 0 redoes the same batch.
+/// Lease-based assignment must not mix in legacy offsets after a commit.
 #[test]
-fn translate_batch_prompt_advances_by_the_batch_size() {
+fn translate_batch_prompt_uses_reservations_without_offset_pagination() {
     let text = text_of(
         make_server().translate_batch(Parameters(TranslateBatchParams {
             locale: "uk".into(),
@@ -224,8 +224,9 @@ fn translate_batch_prompt_advances_by_the_batch_size() {
         })),
     );
 
-    assert!(text.contains("batch_size=35, offset=0"));
-    assert!(text.contains("for the next batch add 35 to offset"));
+    assert!(text.contains("limit=35"));
+    assert!(text.contains("get_translation_status for reservations and blockers"));
+    assert!(!text.contains("offset"));
 }
 
 /// `String(localized: "key \\(x)")` looks up `key %@`, not `key`.

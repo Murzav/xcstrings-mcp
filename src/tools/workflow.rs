@@ -161,7 +161,17 @@ pub(crate) async fn handle_approve_translations(
     params: ApproveTranslationsParams,
 ) -> Result<Value, XcStringsError> {
     let _guard = write_lock.lock().await;
-    let snapshot = resolve_snapshot(store, cache, params.file_path.as_deref()).await?;
+    let path = resolve_path(cache, params.file_path.as_deref()).await?;
+    let queue = if params.dry_run {
+        None
+    } else {
+        store.submission_queue(&path)?
+    };
+    let _ticket = match queue {
+        Some(queue) => Some(queue.enter().await?),
+        None => None,
+    };
+    let snapshot = CatalogSnapshot::load(store, &path)?;
     let plan = workflow::plan_approval(
         snapshot.identity_text()?,
         &snapshot.catalog,

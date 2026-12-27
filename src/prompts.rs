@@ -102,18 +102,15 @@ impl XcStringsMcpServer {
             "You are translating iOS app strings to {locale}.\n\
             \n\
             Instructions:\n\
-            1. Call get_untranslated with locale=\"{locale}\", batch_size={count}, offset=0. Drafts stay in this list, so for the next batch add {count} to offset; never restart at 0. Skip leaves whose state is needs_review\n\
-            2. For each string, translate naturally \u{2014} not word-for-word\n\
-            3. Preserve the conversion, length modifier, flags, width, and precision of all definite Foundation format arguments; valid positional reordering is allowed\n\
-            4. Inspect leaves and diagnostics; get_plurals details plural/device/substitution chains and required CLDR forms for {locale}\n\
-            5. Use get_context for current source, authored screen/role/purpose, variable meanings, applicable glossary rules and neighbors; absent facts remain unknown\n\
-            6. Submit each required incomplete leaf with its exact returned path; path=[] selects the root. Do not mix path with legacy plural_forms/substitution_name\n\
-            7. Include expected_source_version captured with the input key; never refresh a token to force an outdated translation through. Inspect rejected[], warnings[], and advisory terminology issues\n\
-            8. Each accepted submission is needs_review. Process this captured batch once; report drafts for separate review and do not resubmit them merely because coverage remains incomplete\n\
+            1. Call get_translation_batch with locales=[\"{locale}\"], limit={count}. Pass file_path unless you already selected a catalog. If empty, check get_translation_status for reservations and blockers.\n\
+            2. Translate the numbered items naturally. Preserve each leaf's format conversions, flags, width, length and precision. Use positions for reordered arguments.\n\
+            3. Consult each item's path, comment, context, examples and glossary rules. Report unavailable guidance.\n\
+            4. Preview submit_translation_batch with dry_run=true, the returned batch_id and translations containing each id once and values for exactly its targets. Inspect rejected, warnings and guidance.issues.\n\
+            5. Correct the whole batch and commit with dry_run=false. Accepted drafts stay needs_review. Stop after this batch. If input changed release the reservation and reassess the new text.\n\
             \n\
             Guidelines:\n\
             - Keep translations concise \u{2014} mobile UI has limited space\n\
-            - Maintain consistent terminology \u{2014} call get_glossary with source_locale (source_language from parse_xcstrings) and target_locale=\"{locale}\"\n\
+            - Maintain consistent terminology. Use get_glossary for further details\n\
             - Plural forms: write each required category as a native speaker would and keep the number placeholder in every form\n\
             - If a string's meaning is unclear, read its comment with get_context; if it is still unclear, report it instead of guessing\n\
             - Don't translate brand names or technical identifiers\n\
@@ -185,23 +182,13 @@ impl XcStringsMcpServer {
         let content = format!(
             "Complete translation workflow for {file_path} \u{2192} {locale}.\n\
             \n\
-            Step 1: Parse the file\n\
-            \x20 Call parse_xcstrings with file_path=\"{file_path}\"\n\
+            Step 1: Check get_translation_status for file_path=\"{file_path}\" and locales=[\"{locale}\"]. Pass this file_path throughout. Resume your interrupted assignment via resume_translation_batch.\n\
             \n\
-            Step 2: Check current state\n\
-            \x20 Call get_coverage to see existing translation progress for {locale}\n\
-            \x20 Call list_locales to verify {locale} exists (add_locale if needed)\n\
-            \x20 For terminology, call get_glossary with source_locale (source_language from parse_xcstrings) and target_locale=\"{locale}\"\n\
+            Step 2: Call get_translation_batch for the same locales. Translate each item for exactly its targets. Use comment, context, examples, glossary and substitution metadata where present. Preserve format arguments and respect the returned plural and device paths.\n\
             \n\
-            Step 3: Translate required leaves in batches\n\
-            \x20 Read all get_untranslated pages for locale=\"{locale}\" before writes to capture a finite worklist and source versions\n\
-            \x20 Inspect leaves and diagnostics; submit each translation with its exact path (path=[] for the root)\n\
-            \x20 Preview with dry_run=true and each captured expected_source_version; submit each planned leaf once as needs_review. Preserve existing drafts for review; report unsupported diagnostics\n\
+            Step 3: Preview submit_translation_batch with dry_run=true, batch_id and translations containing each id once with its values. Inspect rejected, warnings and guidance.issues. Correct and submit the whole batch with dry_run=false. This saves needs_review drafts.\n\
             \n\
-            Step 4: Check plural, device and substitution forms\n\
-            \x20 get_plurals returns keys already in your worklist, plus their required_forms. Use it to confirm no category is missing; submit only leaves with no state or state=new\n\
-            \x20 Legacy plural_forms/substitution_name require omitting path; native accepted counts input requests, accepted_destinations lists concrete leaves\n\
-            \x20 CLDR 48.2.1 requirements measure completeness, not Xcode's compiler minimum\n\
+            Step 4: Repeat until there are no assignments. Check get_translation_status again. Report remaining, reserved, failed, pending_review and blocked separately. If inputs changed, release_translation_batch and translate fresh inputs. Never auto-approve drafts.\n\
             \n\
             Step 5: Validate\n\
             \x20 Call validate_translations to check blocking errors and non-blocking warnings\n\
@@ -210,7 +197,7 @@ impl XcStringsMcpServer {
             Step 6: Separate review and final check\n\
             \x20 Report the drafted work and get_review_queue. Use review_translations for explicit acceptance; never auto-approve to reach 100%. Call get_coverage; only claim completion after required leaves are approved and current\n\
             \x20 Intentional blank translated leaves are complete; missing/new/needs_review leaves and unknown shapes/locales are incomplete\n\
-            \x20 Summarize from accepted_destinations; get_diff does not report translation changes",
+            \x20 Summarize accepted counts and final progress. get_diff does not report translation changes",
             file_path = params.file_path,
             locale = params.locale,
         );
@@ -430,16 +417,16 @@ impl XcStringsMcpServer {
             \n\
             Step 3: Check scope\n\
             \x20 Call get_coverage to see how many strings need translation\n\
-            \x20 Call get_untranslated with locale=\"{locale}\" to preview the first batch\n\
+            \x20 Call get_translation_status with locales=[\"{locale}\"] to inspect missing work\n\
             \n\
             Step 4: Check glossary\n\
             \x20 For terminology, call get_glossary with source_locale (source_language from parse_xcstrings) and target_locale=\"{locale}\"\n\
             \x20 Use consistent terminology throughout\n\
             \n\
             Step 5: Translate required leaves\n\
-            \x20 Read get_untranslated pages (batch_size=20) into a finite worklist before writing; preserve existing drafts for review\n\
+            \x20 Call get_translation_batch with locales=[\"{locale}\"], limit=20 until no missing items remain. Preserve existing drafts for review\n\
             \x20 Translate each batch naturally, preserving definite Foundation argument components; valid positional reordering is allowed\n\
-            \x20 Submit with each leaf's exact returned path and captured expected_source_version; path=[] selects the root; accepted values remain needs_review\n\
+            \x20 Use submit_translation_batch with the original batch_id and each id and values exactly once. Preview first, inspect errors, warnings and guidance. Accepted values remain needs_review\n\
             \x20 Process each planned leaf once; stop after drafting and report get_review_queue for separate review, including unsupported diagnostics\n\
             \n\
             Step 6: Check plural, device and substitution forms\n\

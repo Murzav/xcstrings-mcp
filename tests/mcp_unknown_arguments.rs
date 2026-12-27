@@ -100,7 +100,7 @@ fn every_tool_refuses_an_argument_it_does_not_declare() {
 
     let responses = session(&requests);
 
-    assert_eq!(names.len(), 32);
+    assert_eq!(names.len(), 37);
     assert_eq!(responses.len(), names.len());
     for (name, response) in names.iter().zip(&responses) {
         let message = refusal(response);

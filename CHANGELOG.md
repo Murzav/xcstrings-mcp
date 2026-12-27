@@ -7,13 +7,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 ## [Unreleased]
 
 ### Added
+- Reserve missing translations for multiple locales with `get_translation_batch`. Each numbered item includes its exact variation scope and available context, terminology and examples. Submit the complete batch with `submit_translation_batch` to save validated drafts.
+- Track work with `get_translation_status`, recover a reservation with `resume_translation_batch` or return it with `release_translation_batch`. Concurrent clients can work on the same language. Changed inputs prevent stale drafts from being written.
+- `translation export`, `apply`, `status` and `release` expose the same workflow through JSONL. The five job tools and the CLI share an on-demand Unix worker per catalog. `--no-shared-worker` keeps coordination in the calling processes.
 - `get_untranslated(compact=true)` returns a smaller translation view with source guards, comments, leaf paths and nonempty diagnostics. The full view remains the default.
 - Concurrent filesystem `submit_translations` calls queue in registration order per catalog. Independent locales can finish without client retries. Changes to the same key and locale while waiting return a conflict.
 
 ### Changed
+- Draft approvals use the same per-catalog write queue as submissions. Xcode formatting now uses a single output buffer.
 - Large translation batches use less memory by parsing and writing typed catalog objects directly and caching verified bytes. The macOS executable uses mimalloc to reduce retained memory across long sessions. MCP text responses omit JSON indentation. Xcode formatting is unchanged.
 
 ### Fixed
+- The stdio server rejects duplicate JSON members in tool calls before they can silently replace a submitted value.
+- Catalog and glossary reads refuse special files such as named pipes so a stalled reader cannot block translation work indefinitely.
 - Guarded writes recheck lock identity after acquisition and compare inputs again after syncing the temporary file, narrowing the window for races with external edits.
 
 ## [4.0.0] - 2026-12-25

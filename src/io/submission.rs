@@ -39,12 +39,12 @@ fn try_lock(file: &File) -> std::io::Result<bool> {
     }
 }
 
-fn acquire(file: &File, start: Instant) -> std::io::Result<()> {
+pub(super) fn acquire(file: &File, start: Instant) -> std::io::Result<()> {
     while !try_lock(file)? {
         if start.elapsed() >= LIMIT {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::TimedOut,
-                "catalog submission queue timed out after 30s",
+                "file lock acquisition timed out after 30s",
             ));
         }
         std::thread::sleep(Duration::from_millis(5));
