@@ -21,6 +21,11 @@ const TOOLS: &[(&str, &str, Effect)] = &[
     ("add_keys", "Add localization keys", Adds),
     ("add_locale", "Add a locale", Adds),
     ("approve_translations", "Approve reviewed drafts", Changes),
+    (
+        "check_translations",
+        "Check translations for problems",
+        Reads,
+    ),
     ("create_xcstrings", "Create an empty String Catalog", Adds),
     ("delete_keys", "Delete localization keys", Changes),
     ("delete_translations", "Reset translations", Changes),

@@ -18,7 +18,7 @@ use tracing_subscriber::EnvFilter;
 #[command(
     name = "xcstrings-mcp",
     about = "MCP server & CLI for iOS/macOS .xcstrings (String Catalog) localization.\n\n\
-             37 MCP tools + 13 CLI commands for the full localization lifecycle:\n\
+             38 MCP tools + 13 CLI commands for the full localization lifecycle:\n\
              migrate → create → extract → translate → validate → merge → export.\n\n\
              Without a subcommand, starts the MCP server (stdio transport).\n\
              Use subcommands for direct CLI access to localization operations.",

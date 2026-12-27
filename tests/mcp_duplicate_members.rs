@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 const SOURCE: &str = r#"{"sourceLanguage":"en","strings":{"Open":{}},"version":"1.0"}"#;
 
-fn test_submission(row: &str) {
+fn test_submission(fields: &str) {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("Localizable.xcstrings");
     fs::write(&file, SOURCE).unwrap();
@@ -35,17 +35,17 @@ fn test_submission(row: &str) {
     let batch: Value =
         serde_json::from_str(response["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(batch["items"][0]["targets"], json!(["de"]));
-    let frame = |id: &str, row: &str| {
+    let frame = |id: &str, fields: &str| {
         json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{
             "name":"submit_translation_batch","arguments":{
-                "file_path":file,"batch_id":batch["batch_id"],"translations":["ROW"]
+                "file_path":file,"batch_id":batch["batch_id"],"FIELDS":null
             }
         }})
         .to_string()
-        .replace(r#""ROW""#, row)
+        .replace(r#""FIELDS":null"#, fields)
     };
 
-    let invalid = frame("bad", row);
+    let invalid = frame("bad", fields);
     let ping = json!({"jsonrpc":"2.0","id":3,"method":"ping"});
     writeln!(stdin, "not json\n\n\u{feff}{invalid}\r\n{ping}").unwrap();
     let mut replies = [read(), read()];
@@ -60,7 +60,10 @@ fn test_submission(row: &str) {
     assert_eq!(fs::read_to_string(&file).unwrap(), SOURCE);
 
     // Reuse the same reservation and connection after rejection.
-    let valid = frame("retry", r#"{"id":1,"values":{"d\u0065":"Öffnen"}}"#);
+    let valid = frame(
+        "retry",
+        r#""translations":[{"id":1,"values":{"d\u0065":"Öffnen"}}]"#,
+    );
     writeln!(stdin, "{valid}").unwrap();
     let response = read();
     assert_eq!(response["id"], "retry");
@@ -80,18 +83,23 @@ fn test_submission(row: &str) {
 
 #[test]
 fn rejects_duplicate_locale_before_saving() {
-    test_submission(r#"{"id":1,"values":{"de":"1st","de":"2nd"}}"#);
+    test_submission(r#""translations":[{"id":1,"values":{"de":"1st","de":"2nd"}}]"#);
 }
 
 #[test]
 fn rejects_escaped_duplicate_locale_across_read_buffers() {
     let first = "a".repeat(32 * 1024);
     test_submission(&format!(
-        r#"{{"id":1,"values":{{"de":"{first}","d\u0065":"2nd"}}}}"#
+        r#""translations":[{{"id":1,"values":{{"de":"{first}","d\u0065":"2nd"}}}}]"#
     ));
 }
 
 #[test]
 fn rejects_duplicate_row_field_before_saving() {
-    test_submission(r#"{"id":2,"\u0069d":1,"values":{"de":"Öffnen"}}"#);
+    test_submission(r#""translations":[{"id":2,"\u0069d":1,"values":{"de":"Öffnen"}}]"#);
+}
+
+#[test]
+fn rejects_escaped_duplicate_compact_id_before_saving() {
+    test_submission(r#""locale":"de","values_by_id":{"1":"Erste","\u0031":"Zweite"}"#);
 }

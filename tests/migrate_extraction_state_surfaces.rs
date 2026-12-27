@@ -339,7 +339,7 @@ fn mcp_import_strings_schema_offers_optional_extraction_state_choice() {
     let verdicts = ["migrated", "manual", "stale", "Manual", "bogus", ""]
         .map(|state| validator.is_valid(&call(state)));
 
-    assert_eq!(tools.len(), 37);
+    assert_eq!(tools.len(), 38);
     assert_eq!(
         schema["required"],
         json!(["source_language", "output_path"])

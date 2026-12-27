@@ -3,6 +3,9 @@ use crate::jobs::{Action, Row, dispatch_with_store};
 use rmcp::{handler::server::wrapper::Parameters, tool, tool_router};
 use schemars::JsonSchema;
 use serde::Deserialize;
+use std::collections::BTreeMap;
+
+mod compact;
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -15,6 +18,35 @@ struct Claim {
     limit: Option<usize>,
     /// Seconds before uncommitted work becomes available again (default 1800, range 1–86400).
     lease_seconds: Option<u64>,
+    /// Omit examples, repeated text and a shared single target from items.
+    #[serde(default)]
+    compact: bool,
+}
+
+fn default_problem_limit() -> usize {
+    20
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Check {
+    /// Catalog path, or omit to use the active parsed file.
+    file_path: Option<String>,
+    /// One or more target language codes.
+    #[schemars(length(min = 1))]
+    locales: Vec<String>,
+    /// Maximum problems per page.
+    #[serde(default = "default_problem_limit")]
+    #[schemars(range(min = 1, max = 100))]
+    limit: usize,
+    /// Use next_offset from the preceding page.
+    #[serde(default)]
+    offset: usize,
+    /// Required for nonzero offset. Copy report_version from the preceding page.
+    expected_report_version: Option<String>,
+    /// Include non-blocking warnings and terminology advice in problems.
+    #[serde(default)]
+    include_advisories: bool,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -35,16 +67,59 @@ struct Batch {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct Resume {
+    file_path: Option<String>,
+    batch_id: String,
+    /// Omit examples, repeated text and a shared single target from items.
+    #[serde(default)]
+    compact: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(extend(
+    "if" = {"required": ["translations"]},
+    "then" = {"not": {"anyOf": [{"required": ["locale"]}, {"required": ["values_by_id"]}]}},
+    "else" = {"required": ["locale", "values_by_id"]}
+))]
 struct Submit {
     file_path: Option<String>,
     batch_id: String,
-    translations: Vec<Row>,
+    /// All numbered rows. Omit when using locale and values_by_id.
+    #[serde(
+        default,
+        deserialize_with = "compact::provided",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(with = "Vec<Row>")]
+    translations: Option<Vec<Row>>,
+    /// The one target shared by every item. Use only with values_by_id.
+    #[serde(
+        default,
+        deserialize_with = "compact::provided",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(with = "String")]
+    locale: Option<String>,
+    /// Every item ID as a positive decimal string mapped to its translated text.
+    #[serde(
+        default,
+        deserialize_with = "compact::provided",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(with = "BTreeMap<String, String>", extend("propertyNames" = {"pattern": "^[1-9][0-9]*$"}))]
+    values_by_id: Option<BTreeMap<String, String>>,
     #[serde(default)]
     dry_run: bool,
 }
 
 impl XcStringsMcpServer {
-    async fn job(&self, path: Option<String>, action: Action) -> Result<String, String> {
+    async fn job(
+        &self,
+        path: Option<String>,
+        action: Action,
+        compact: bool,
+    ) -> Result<String, String> {
         let path = match path {
             Some(path) => path.into(),
             None => self
@@ -60,7 +135,7 @@ impl XcStringsMcpServer {
         } else {
             None
         };
-        let result = dispatch_with_store(
+        let mut result = dispatch_with_store(
             self.store.as_ref(),
             &path,
             &self.glossary_path,
@@ -69,6 +144,9 @@ impl XcStringsMcpServer {
         )
         .await
         .map_err(|e| e.to_string())?;
+        if compact {
+            compact::shorten(&mut result);
+        }
         encode_response(&result)
     }
 }
@@ -77,7 +155,7 @@ impl XcStringsMcpServer {
 impl XcStringsMcpServer {
     #[tool(
         name = "get_translation_batch",
-        description = "Reserve missing translations across locales. Pass file_path directly. Returns batch_id and numbered items with source text, target languages, variation paths and relevant guidance. Empty items can mean other workers have reservations. Check progress."
+        description = "Reserve missing translations across locales. Returns batch_id and numbered items with source text, targets, variation paths and guidance. With compact=true, use key for absent text and top-level targets for absent item targets. Resume without compact for examples. Empty items can mean other workers have reservations. Check progress."
     )]
     async fn get_translation_batch(
         &self,
@@ -90,6 +168,25 @@ impl XcStringsMcpServer {
                 limit: p.limit.unwrap_or(40),
                 lease_seconds: p.lease_seconds.unwrap_or(1800),
             },
+            p.compact,
+        )
+        .await
+    }
+    #[tool(
+        name = "check_translations",
+        description = "Check target locales without changing the catalog or approving drafts. Returns summary, by_locale, paged problems, next_offset and report_version. Valid drafts await review. Only actionable problems are listed unless include_advisories=true."
+    )]
+    async fn check_translations(&self, Parameters(p): Parameters<Check>) -> Result<String, String> {
+        self.job(
+            p.file_path,
+            Action::Check {
+                locales: p.locales,
+                limit: p.limit,
+                offset: p.offset,
+                expected_report_version: p.expected_report_version,
+                include_advisories: p.include_advisories,
+            },
+            false,
         )
         .await
     }
@@ -101,22 +198,23 @@ impl XcStringsMcpServer {
         &self,
         Parameters(p): Parameters<Status>,
     ) -> Result<String, String> {
-        self.job(p.file_path, Action::Status { locales: p.locales })
+        self.job(p.file_path, Action::Status { locales: p.locales }, false)
             .await
     }
     #[tool(
         name = "resume_translation_batch",
-        description = "Recover the original items and IDs of a live batch. Changed inputs require releasing the batch and translating fresh items."
+        description = "Recover the original items and IDs of a live batch. With compact=true, examples are omitted, missing text means key and missing item targets means top-level targets. Changed inputs require releasing the batch and translating fresh items."
     )]
     async fn resume_translation_batch(
         &self,
-        Parameters(p): Parameters<Batch>,
+        Parameters(p): Parameters<Resume>,
     ) -> Result<String, String> {
         self.job(
             p.file_path,
             Action::Resume {
                 batch_id: p.batch_id,
             },
+            p.compact,
         )
         .await
     }
@@ -133,12 +231,13 @@ impl XcStringsMcpServer {
             Action::Release {
                 batch_id: p.batch_id,
             },
+            false,
         )
         .await
     }
     #[tool(
         name = "submit_translation_batch",
-        description = "Submit the whole numbered batch once, e.g. translations=[{\"id\":1,\"values\":{\"de\":\"Öffnen\"}}]. Include every requested locale per item. Native validation is atomic. Inspect guidance and warnings. dry_run validates without saving. Success saves needs_review drafts."
+        description = "Submit every item once. For one shared target send locale=\"de\" with values_by_id={\"1\":\"Öffnen\"}. Otherwise send translations=[{\"id\":1,\"values\":{\"de\":\"Öffnen\"}}] with all requested targets per item. Never mix forms. dry_run validates without saving. Success atomically saves needs_review drafts. Inspect guidance and warnings."
     )]
     async fn submit_translation_batch(
         &self,
@@ -148,9 +247,10 @@ impl XcStringsMcpServer {
             p.file_path,
             Action::Apply {
                 batch_id: p.batch_id,
-                translations: p.translations,
+                translations: compact::rows(p.translations, p.locale, p.values_by_id)?,
                 dry_run: p.dry_run,
             },
+            false,
         )
         .await
     }

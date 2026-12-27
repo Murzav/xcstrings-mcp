@@ -31,8 +31,69 @@ Check `rejected`, `warnings` and `guidance.issues`. A blocking validation error
 rejects the whole submission. Correct the indicated items and send the full batch
 again. A dry run leaves the reservation intact. Set `dry_run:false` to commit.
 Success writes `needs_review` and consumes the reservation. Repeat with the next
-batch. Run `validate_translations` and inspect `get_review_queue` separately.
-Approval requires explicit review and a source checkpoint.
+batch. Check the finished catalog once all workers have stopped.
+
+### Compact batches
+
+Check `tools/list` for these optional arguments. With `compact:true` on
+`get_translation_batch` or `resume_translation_batch`, use `key` when `text` is
+absent and the top-level `targets` when the item omits them. The server lifts
+a common single target out of the items. Keys, comments, paths, format tokens,
+context and relevant terms are retained. Resume the active batch without
+compact mode for additional examples.
+
+For a batch where every item targets only German, a worker can preview
+`submit_translation_batch` like this.
+
+```json
+{"file_path":"Localizable.xcstrings","batch_id":"<batch_id>","locale":"de","values_by_id":{"1":"Speichern","2":"Öffnen"},"dry_run":true}
+```
+
+Use the exact decimal item IDs with no leading zeros. Supply the entire batch.
+For mixed targets use `translations` instead. Both forms use the same guards,
+validation, atomic commit and recovery rules. Save the claim ID and expiry
+before submitting. If the result is uncertain and the lease is gone, inspect
+the affected keys before retrying.
+
+### Final check
+
+Assign one locale per worker with the same canonical catalog and glossary
+paths. Have the coordinator call `check_translations` sequentially across
+catalogs. Include all assigned locales in one request per catalog.
+
+```json
+{"file_path":"Localizable.xcstrings","locales":["de","pl","ja","ar","fr"]}
+```
+
+- `summary` and `by_locale` count destinations using the progress rules below.
+  `active_batches`, `source_changed_keys`, `untracked_keys` and
+  `pending_source_changes` are catalog-level summary fields. An uninitialized
+  `tracking` state means no historical source comparison is available.
+- `problems` contains only diagnostics. Missing or reserved slots, rejected
+  attempts on live leases, blockers, empty targets and source changes are
+  distinct from `errors` (format and structural checks). One destination can
+  have multiple diagnostics. A structural blocker can cover multiple leaves.
+  Empty Xcode `new` slots are missing work. An `empty_target` on a nonblank
+  source calls for inspection because the blank may be intentional.
+- `missing_plural_forms` includes missing CLDR forms and lost plural paths.
+  The check also flags lost device and substitution paths. These are translation
+  completeness checks. Xcode can compile some catalogs with fewer variants.
+  The same format validator used by `validate_translations` checks filled
+  leaves. Progress excludes nontranslatable entries and blank keys with no
+  nonblank source. Warnings use this same scope.
+- `warnings` and `terminology` are counted even when details are hidden.
+  Inspect `glossary_status` and `glossary_error`. To list advisory rows too,
+  start a new report with `include_advisories:true`.
+- `total_problems` counts all diagnostics matching the filter. `limit` defaults
+  to 20 and accepts 1–100. While `next_offset` is non-null, pass it as `offset`
+  with `expected_report_version` set to the first `report_version`. Preserve
+  locale order and filters. Restart from zero after changes to the inputs or
+  active reservations.
+
+A clean report can contain pending drafts. It does not approve translations,
+assess fluency or compare text to an external journal. Use `get_review_queue`
+for explicit review and `get_coverage` for readiness. On older servers, use
+status, per-locale validation and review queue pages for the final inspection.
 
 ## Recovery and concurrency
 
@@ -66,7 +127,7 @@ including source text and context. Expired entries stop reserving work on the
 next operation and are discarded on the next registry update. Temporary file
 cleanup can remove assignments. Saved drafts remain in the catalog.
 
-The executable starts one serial worker per active catalog for the five batch
+The executable starts one serial worker per active catalog for the six batch
 tools and the translation CLI. It exits after 30 seconds idle. Existing tools
 keep their session-local caches. Use `--no-shared-worker` for direct execution
 with the same reservations, write queue and validation. External editors do

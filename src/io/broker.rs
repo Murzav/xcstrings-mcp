@@ -13,12 +13,12 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::UnixStream;
 use tokio::time::timeout;
 
-const VERSION: &[u8] = concat!("xcstrings-jobs/1/", env!("CARGO_PKG_VERSION")).as_bytes();
+const VERSION: &[u8] = concat!("xcstrings-jobs/2/", env!("CARGO_PKG_VERSION")).as_bytes();
 const IDLE: Duration = Duration::from_secs(30);
 const STARTUP: Duration = Duration::from_secs(10);
 const TRANSFER: Duration = Duration::from_secs(10);
 const WAIT: Duration = Duration::from_secs(120);
-const MAX_REQUEST: usize = 64 << 20;
+pub(crate) const MAX_REQUEST: usize = 64 << 20;
 const MAX_RESPONSE: usize = 256 << 20;
 
 type Reply = Result<Value, String>;

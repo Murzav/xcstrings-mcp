@@ -48,21 +48,8 @@ pub(super) fn plan(
     };
     let mut selected = 0;
     for (key, entry) in &file.strings {
-        if !entry.should_translate {
-            continue;
-        }
-        let source = entry
-            .localizations
-            .as_ref()
-            .and_then(|locs| locs.get(&file.source_language));
-        if key.trim().is_empty()
-            && source.is_none_or(|node| {
-                collect_leaves(node)
-                    .leaves
-                    .iter()
-                    .all(|l| l.unit.value.trim().is_empty())
-            })
-        {
+        let source = localization(entry, &file.source_language);
+        if !eligible(key, entry, source) {
             continue;
         }
         if entry.extraction_state == Some(ExtractionState::Stale) {
@@ -71,22 +58,10 @@ pub(super) fn plan(
         let invalid = source.and_then(source_issue);
         let start = result.items.len();
         for locale in locales {
-            let target = entry
-                .localizations
-                .as_ref()
-                .and_then(|locs| locs.get(locale));
+            let target = localization(entry, locale);
             let report = assess_target(key, entry, &file.source_language, source, locale, target)?;
-            let problem = invalid
-                .as_deref()
-                .or_else(|| target_issue(source, target, locale))
-                .or_else(|| report.diagnostics.first().map(|d| d.detail.as_str()));
-            if let Some(detail) = problem {
-                // A write can change the shape of the whole localization.
-                // Count its required leaves, or one blocker if none are known.
-                let path = report
-                    .diagnostics
-                    .first()
-                    .map_or(&[][..], |d| d.path.as_slice());
+            if let Some((path, detail)) = blocker(&report, invalid.as_ref(), source, target, locale)
+            {
                 block(
                     &mut result,
                     key,
@@ -98,17 +73,7 @@ pub(super) fn plan(
                 continue;
             }
             for leaf in report.leaves {
-                if !missing(&mut result, key, locale, &leaf) {
-                    continue;
-                }
-                if !reserved.is_empty()
-                    && reserved.contains(&TranslationDestination {
-                        key: key.into(),
-                        locale: locale.into(),
-                        path: leaf.path.clone(),
-                    })
-                {
-                    result.progress.reserved += 1;
+                if !assignable(&mut result, key, locale, &leaf, reserved) {
                     continue;
                 }
                 if selected == limit {
@@ -211,23 +176,28 @@ fn target_issue(
     None
 }
 
-fn source_issue(node: &Localization) -> Option<String> {
+pub(super) fn source_issue(node: &Localization) -> Option<(Vec<LeafStep>, String)> {
     if let Some(issue) = string_set_issue(Some(node)) {
-        return Some(issue.into());
+        return Some((vec![], issue.into()));
     }
     let traversal = collect_leaves(node);
     traversal
         .diagnostics
         .into_iter()
         .next()
-        .map(|d| d.detail)
+        .map(|d| (d.path, d.detail))
         .or_else(|| {
-            traversal
-                .leaves
-                .iter()
-                .find_map(|l| validate_supported_path(&l.path).err())
+            traversal.leaves.iter().find_map(|l| {
+                validate_supported_path(&l.path)
+                    .err()
+                    .map(|message| (l.path.clone(), message))
+            })
         })
-        .or_else(|| assessment::validate_substitution_references(node).err())
+        .or_else(|| {
+            assessment::validate_substitution_references(node)
+                .err()
+                .map(|message| (vec![], message))
+        })
 }
 
 fn needs_structure(source: Option<&Localization>, target: &Localization, locale: &str) -> bool {
@@ -246,12 +216,16 @@ fn needs_structure(source: Option<&Localization>, target: &Localization, locale:
     if source.substitutions.is_some() {
         return true;
     }
+    source.variations.is_some() && !simple_other(source, locale)
+}
+
+// An existing simple slot can express a plain plural with only "other".
+pub(super) fn simple_other(source: &Localization, locale: &str) -> bool {
     let Some(axis) = &source.variations else {
         return false;
     };
-    // An existing simple slot can express a plain plural with only "other".
-    // Never collapse a device, substitution or already structured destination.
-    let simple_other = axis.device.is_none()
+    source.substitutions.is_none()
+        && axis.device.is_none()
         && axis.plural.as_ref().is_some_and(|forms| {
             forms.contains_key("other")
                 && forms.values().all(|node| {
@@ -265,8 +239,7 @@ fn needs_structure(source: Option<&Localization>, target: &Localization, locale:
                 forms.as_slice(),
                 [crate::model::plural::PluralCategory::Other]
             )
-        });
-    !simple_other
+        })
 }
 
 // add_locale must copy a parent containing references to keep the catalog valid.
@@ -285,7 +258,7 @@ fn seeded_parent(
     Ok(serde_json::to_value(seed)? == serde_json::to_value(target)?)
 }
 
-fn assess_target(
+pub(super) fn assess_target(
     key: &str,
     entry: &StringEntry,
     source: &str,
@@ -322,34 +295,108 @@ fn assess_target(
     Ok(assessment::assess(key, &projected, source, locale))
 }
 
-fn missing(result: &mut Plan, key: &str, locale: &str, leaf: &TranslationLeaf) -> bool {
+pub(super) fn localization<'a>(entry: &'a StringEntry, locale: &str) -> Option<&'a Localization> {
+    entry.localizations.as_ref()?.get(locale)
+}
+
+pub(super) fn eligible(key: &str, entry: &StringEntry, source: Option<&Localization>) -> bool {
+    entry.should_translate
+        && (!key.trim().is_empty()
+            || source.is_some_and(|node| {
+                collect_leaves(node)
+                    .leaves
+                    .iter()
+                    .any(|l| !l.unit.value.trim().is_empty())
+            }))
+}
+
+pub(super) fn blocker<'a>(
+    report: &'a TranslationAssessment,
+    invalid: Option<&'a (Vec<LeafStep>, String)>,
+    source: Option<&Localization>,
+    target: Option<&Localization>,
+    locale: &str,
+) -> Option<(&'a [LeafStep], &'a str)> {
+    if let Some((path, detail)) = invalid {
+        return Some((path, detail));
+    }
+    if let Some(reason) = target_issue(source, target, locale) {
+        return Some((&[], reason));
+    }
+    report
+        .diagnostics
+        .first()
+        .map(|d| (d.path.as_slice(), d.detail.as_str()))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum State {
+    Missing,
+    Reserved,
+    Draft,
+    Ready,
+    Blocked,
+}
+
+pub(super) const STATE_BLOCKER: &str =
+    "review stale or unknown translation state in Xcode before assigning";
+
+pub(super) fn state(
+    key: &str,
+    locale: &str,
+    leaf: &TranslationLeaf,
+    reserved: &HashSet<TranslationDestination>,
+) -> State {
     match leaf.state.as_ref() {
         None | Some(TranslationState::New) if leaf.value.as_deref().is_none_or(str::is_empty) => {
-            result.progress.remaining += 1;
-            true
+            if !reserved.is_empty()
+                && reserved.contains(&TranslationDestination {
+                    key: key.into(),
+                    locale: locale.into(),
+                    path: leaf.path.clone(),
+                })
+            {
+                State::Reserved
+            } else {
+                State::Missing
+            }
         }
-        Some(TranslationState::NeedsReview | TranslationState::New) => {
-            // Explicitly submitted blank drafts also belong in the review queue.
-            result.progress.completed += 1;
-            result.progress.pending_review += 1;
-            false
-        }
-        _ if leaf.complete => {
-            result.progress.completed += 1;
-            false
-        }
-        _ => {
-            block(
-                result,
-                key,
-                locale,
-                &leaf.path,
-                "review stale or unknown translation state in Xcode before assigning",
-                1,
-            );
-            false
+        Some(TranslationState::NeedsReview | TranslationState::New) => State::Draft,
+        _ if leaf.complete => State::Ready,
+        _ => State::Blocked,
+    }
+}
+
+impl State {
+    pub(super) fn count(self, progress: &mut Progress) {
+        match self {
+            Self::Missing | Self::Reserved => {
+                progress.remaining += 1;
+                progress.reserved += usize::from(self == Self::Reserved);
+            }
+            Self::Ready | Self::Draft => {
+                progress.completed += 1;
+                progress.pending_review += usize::from(self == Self::Draft);
+            }
+            Self::Blocked => progress.blocked += 1,
         }
     }
+}
+
+fn assignable(
+    result: &mut Plan,
+    key: &str,
+    locale: &str,
+    leaf: &TranslationLeaf,
+    reserved: &HashSet<TranslationDestination>,
+) -> bool {
+    let state = state(key, locale, leaf, reserved);
+    if state == State::Blocked {
+        block(result, key, locale, &leaf.path, STATE_BLOCKER, 1);
+    } else {
+        state.count(&mut result.progress);
+    }
+    state == State::Missing
 }
 
 fn block(

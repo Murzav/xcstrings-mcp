@@ -1,5 +1,6 @@
 //! Compact assignments shared by the CLI and the stdio server.
 mod apply;
+mod check;
 mod plan;
 mod registry;
 
@@ -32,6 +33,13 @@ pub enum Action {
     },
     Status {
         locales: Vec<String>,
+    },
+    Check {
+        locales: Vec<String>,
+        limit: usize,
+        offset: usize,
+        expected_report_version: Option<String>,
+        include_advisories: bool,
     },
     Resume {
         batch_id: String,

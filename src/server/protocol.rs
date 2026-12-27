@@ -27,7 +27,8 @@ impl ServerHandler for XcStringsMcpServer {
                  (required before other tools unless file_path is passed). \
                  create_xcstrings for new files.\n\
                  \n\
-                 BATCHES: Prefer get_translation_batch with file_path and locales for missing translations. Return all item IDs and values via submit_translation_batch. Check guidance and rejected rows. After interruption use get_translation_status and resume_translation_batch, or release_translation_batch for abandoned work. Never auto-approve drafts.\n\
+                 BATCHES: Prefer get_translation_batch with file_path, locales and compact=true. Use key when text is omitted and batch targets when item targets are omitted. For a single target submit_translation_batch takes batch_id, locale and values_by_id. Otherwise send translations with all item IDs and values. Check guidance and rejected rows. After interruption use get_translation_status and resume_translation_batch, or release_translation_batch for abandoned work. Never auto-approve drafts.\n\
+                 CHECK: Use check_translations with locales after a run. Valid drafts await review. For later pages send next_offset as offset and report_version as expected_report_version. Restart at offset 0 after changes.\n\
                  DIRECT TRANSLATION: get_untranslated → translate → submit_translations \
                  (use dry_run=true first). Inspect leaves and diagnostics; copy each leaf path \
                  into its submission (path=[] explicitly selects the root), with the captured expected_source_version. Accepted values are needs_review drafts; do not resubmit them to increase coverage. get_plurals covers \
@@ -61,7 +62,7 @@ impl ServerHandler for XcStringsMcpServer {
                  GLOSSARY: get_glossary/update_glossary — persists across sessions for \
                  term consistency, with advisory checks and explicit unavailable status. update_context stores authored facts with revision guards.\n\
                  \n\
-                 Pagination: batched tools return has_more/offset/total (get_review_queue: next_offset) — repeat with \
+                 Pagination: for tools returning has_more/offset/total, repeat with \
                  offset += batch_size while has_more is true, without concurrent mutations. Capture drafting worklists before writes; drafts require separate review. \
                  Source locale translations cannot be submitted or deleted.",
         )

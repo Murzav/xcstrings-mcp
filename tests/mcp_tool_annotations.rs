@@ -82,6 +82,7 @@ fn every_tool_is_classified_by_what_it_does_to_files() {
     assert_eq!(
         reads,
         [
+            "check_translations",
             "discover_files",
             "get_context",
             "get_coverage",

@@ -7,9 +7,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 ## [Unreleased]
 
 ### Added
+- `check_translations` reports final progress across target locales, missing or blocked forms, formatting errors, source changes and advisory counts in one read. Page through only the problems, with version checks to prevent mixing snapshots.
+- Parallel workers can request compact batches and submit a single target with `locale` and `values_by_id`. The updated translation prompts and skill assign final checks to the coordinator.
 - Reserve missing translations for multiple locales with `get_translation_batch`. Each numbered item includes its exact variation scope and available context, terminology and examples. Submit the complete batch with `submit_translation_batch` to save validated drafts.
 - Track work with `get_translation_status`, recover a reservation with `resume_translation_batch` or return it with `release_translation_batch`. Concurrent clients can work on the same language. Changed inputs prevent stale drafts from being written.
-- `translation export`, `apply`, `status` and `release` expose the same workflow through JSONL. The five job tools and the CLI share an on-demand Unix worker per catalog. `--no-shared-worker` keeps coordination in the calling processes.
+- `translation export`, `apply`, `status` and `release` expose the same workflow through JSONL. The six job tools and the CLI share an on-demand Unix worker per catalog. `--no-shared-worker` keeps coordination in the calling processes.
 - `get_untranslated(compact=true)` returns a smaller translation view with source guards, comments, leaf paths and nonempty diagnostics. The full view remains the default.
 - Concurrent filesystem `submit_translations` calls queue in registration order per catalog. Independent locales can finish without client retries. Changes to the same key and locale while waiting return a conflict.
 

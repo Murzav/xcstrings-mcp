@@ -242,7 +242,7 @@ pub fn plan_checkpoint(
     });
     Ok(result)
 }
-pub(super) fn applicable(
+pub(crate) fn applicable(
     file: &XcStringsFile,
     pending: &PendingReview,
 ) -> Result<bool, XcStringsError> {

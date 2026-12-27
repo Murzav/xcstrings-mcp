@@ -17,7 +17,7 @@ pub(super) struct Lease {
     pub glossary: String,
     pub failures: Vec<TranslationDestination>,
 }
-type Leases = BTreeMap<String, Lease>;
+pub(super) type Leases = BTreeMap<String, Lease>;
 
 fn summary(leases: &Leases, locales: &[String], glossary: Option<&str>) -> Value {
     let mut batches = Vec::new();
@@ -65,7 +65,7 @@ fn output(
     }))
 }
 
-fn reservations(leases: &Leases) -> HashSet<TranslationDestination> {
+pub(super) fn reservations(leases: &Leases) -> HashSet<TranslationDestination> {
     leases
         .values()
         .flat_map(|l| &l.items)
@@ -120,69 +120,42 @@ pub(super) fn run(store: &dyn FileStore, request: Request) -> Result<Value, XcSt
             let plan = plan::plan(&snapshot, &guidance, &locales, &reservations(&leases), 0)?;
             output(&plan, &leases, &locales, &glossary, &guidance)
         }
+        Action::Check {
+            locales,
+            limit,
+            offset,
+            expected_report_version,
+            include_advisories,
+        } => super::check::run(
+            &snapshot,
+            &guidance,
+            &glossary,
+            &leases,
+            super::check::Query {
+                locales,
+                limit,
+                offset,
+                expected_report_version,
+                include_advisories,
+            },
+        ),
         Action::Claim {
             locales,
             limit,
             lease_seconds,
-        } => {
-            if !(1..=10000).contains(&limit) || !(1..=86400).contains(&lease_seconds) {
-                return Err(invalid(
-                    "limit must be 1..=10000 keys and lease_seconds 1..=86400",
-                ));
-            }
-            let mut plan = plan::plan(
-                &snapshot,
-                &guidance,
-                &locales,
-                &reservations(&leases),
+        } => claim(
+            &lock,
+            &mut leases,
+            &snapshot,
+            &guidance,
+            &glossary,
+            Claim {
+                locales,
                 limit,
-            )?;
-            let mut result = output(&plan, &leases, &locales, &glossary, &guidance)?;
-            result["batch_id"] = Value::Null;
-            result["items"] = json!([]);
-            if !plan.items.is_empty() {
-                let id = job_state::id()?;
-                let guards = apply::capture(&snapshot, &plan.items)?;
-                let expires_at = job_state::now()? + lease_seconds;
-                let count: usize = plan.items.iter().map(|i| i.targets.len()).sum();
-                result["batch_id"] = json!(id);
-                result["items"] = serde_json::to_value(&plan.items)?;
-                result["expires_at"] = json!(expires_at);
-                result["progress"]["reserved"] = json!(plan.progress.reserved + count);
-                leases.insert(
-                    id,
-                    Lease {
-                        items: std::mem::take(&mut plan.items),
-                        expires_at,
-                        guards,
-                        locales: locales.clone(),
-                        glossary: glossary.clone(),
-                        failures: vec![],
-                    },
-                );
-                result["active_batches"] = summary(&leases, &locales, Some(&glossary));
-                save(&lock, &leases)?;
-            } else if lock.bytes.is_some() && leases.is_empty() {
-                save(&lock, &leases)?;
-            }
-            Ok(result)
-        }
-        Action::Resume { batch_id } => {
-            let lease = get(&leases, &batch_id)?;
-            apply::verify(&snapshot, lease, &glossary)?;
-            let plan = plan::plan(
-                &snapshot,
-                &guidance,
-                &lease.locales,
-                &reservations(&leases),
-                0,
-            )?;
-            let mut result = output(&plan, &leases, &lease.locales, &glossary, &guidance)?;
-            result["items"] = serde_json::to_value(&lease.items)?;
-            result["batch_id"] = json!(batch_id);
-            result["expires_at"] = json!(lease.expires_at);
-            Ok(result)
-        }
+                lease_seconds,
+            },
+        ),
+        Action::Resume { batch_id } => resume(&snapshot, &guidance, &glossary, &leases, &batch_id),
         Action::Apply {
             batch_id,
             translations,
@@ -190,23 +163,117 @@ pub(super) fn run(store: &dyn FileStore, request: Request) -> Result<Value, XcSt
         } => {
             let lease = get(&leases, &batch_id)?;
             apply::verify(&snapshot, lease, &glossary)?;
-            let mut result = apply::submit(&mut snapshot, &guidance, lease, translations, dry_run)?;
+            let result = apply::submit(&mut snapshot, &guidance, lease, translations, dry_run)?;
             if !dry_run {
-                if result.accepted > 0 {
-                    job_state::write_catalog(store, &snapshot, &guidance)?;
-                    leases.remove(&batch_id);
-                    // The catalog commit is authoritative, even if lease cleanup fails.
-                    if let Err(e) = save(&lock, &leases) {
-                        result.reply["lease_warning"] = json!(e.to_string());
-                    }
-                } else if let Some(l) = leases.get_mut(&batch_id) {
-                    l.failures = result.failures;
-                    save(&lock, &leases)?;
-                }
+                return commit(
+                    store,
+                    &lock,
+                    &mut leases,
+                    &snapshot,
+                    &guidance,
+                    &batch_id,
+                    result,
+                );
             }
             Ok(result.reply)
         }
     }
+}
+
+fn resume(
+    snapshot: &CatalogSnapshot,
+    guidance: &GuidanceSnapshot,
+    glossary: &str,
+    leases: &Leases,
+    batch_id: &str,
+) -> Result<Value, XcStringsError> {
+    let lease = get(leases, batch_id)?;
+    apply::verify(snapshot, lease, glossary)?;
+    let plan = plan::plan(snapshot, guidance, &lease.locales, &reservations(leases), 0)?;
+    let mut result = output(&plan, leases, &lease.locales, glossary, guidance)?;
+    result["items"] = serde_json::to_value(&lease.items)?;
+    result["batch_id"] = json!(batch_id);
+    result["expires_at"] = json!(lease.expires_at);
+    Ok(result)
+}
+
+struct Claim {
+    locales: Vec<String>,
+    limit: usize,
+    lease_seconds: u64,
+}
+
+fn claim(
+    lock: &job_state::Locked,
+    leases: &mut Leases,
+    snapshot: &CatalogSnapshot,
+    guidance: &GuidanceSnapshot,
+    glossary: &str,
+    Claim {
+        locales,
+        limit,
+        lease_seconds,
+    }: Claim,
+) -> Result<Value, XcStringsError> {
+    if !(1..=10000).contains(&limit) || !(1..=86400).contains(&lease_seconds) {
+        return Err(invalid(
+            "limit must be 1..=10000 keys and lease_seconds 1..=86400",
+        ));
+    }
+    let mut plan = plan::plan(snapshot, guidance, &locales, &reservations(leases), limit)?;
+    let mut result = output(&plan, leases, &locales, glossary, guidance)?;
+    result["batch_id"] = Value::Null;
+    result["items"] = json!([]);
+    if !plan.items.is_empty() {
+        let id = job_state::id()?;
+        let guards = apply::capture(snapshot, &plan.items)?;
+        let expires_at = job_state::now()? + lease_seconds;
+        let count: usize = plan.items.iter().map(|i| i.targets.len()).sum();
+        result["batch_id"] = json!(id);
+        result["items"] = serde_json::to_value(&plan.items)?;
+        result["expires_at"] = json!(expires_at);
+        result["progress"]["reserved"] = json!(plan.progress.reserved + count);
+        leases.insert(
+            id,
+            Lease {
+                items: std::mem::take(&mut plan.items),
+                expires_at,
+                guards,
+                locales: locales.clone(),
+                glossary: glossary.to_owned(),
+                failures: vec![],
+            },
+        );
+        result["active_batches"] = summary(leases, &locales, Some(glossary));
+        save(lock, leases)?;
+    } else if lock.bytes.is_some() && leases.is_empty() {
+        save(lock, leases)?;
+    }
+    Ok(result)
+}
+
+fn commit(
+    store: &dyn FileStore,
+    lock: &job_state::Locked,
+    leases: &mut Leases,
+    snapshot: &CatalogSnapshot,
+    guidance: &GuidanceSnapshot,
+    batch_id: &str,
+    mut result: apply::Submission,
+) -> Result<Value, XcStringsError> {
+    if result.accepted > 0 {
+        job_state::write_catalog(store, snapshot, guidance)?;
+        leases.remove(batch_id);
+        // The catalog commit is authoritative, even if lease cleanup fails.
+        if let Err(e) = save(lock, leases) {
+            result.reply["lease_warning"] = json!(e.to_string());
+        }
+    } else if let Some(l) = leases.get_mut(batch_id) {
+        l.failures = result.failures;
+        save(lock, leases)?;
+    }
+
+    Ok(result.reply)
 }
 
 #[cfg(test)]

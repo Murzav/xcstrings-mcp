@@ -102,10 +102,10 @@ impl XcStringsMcpServer {
             "You are translating iOS app strings to {locale}.\n\
             \n\
             Instructions:\n\
-            1. Call get_translation_batch with locales=[\"{locale}\"], limit={count}. Pass file_path unless you already selected a catalog. If empty, check get_translation_status for reservations and blockers.\n\
+            1. Call get_translation_batch with locales=[\"{locale}\"], limit={count}. Pass file_path unless you already selected a catalog. If empty, check get_translation_status for reservations and blockers. If tools/list advertises compact=true, use it. Inherit missing text from key and missing targets from the batch. Use resume_translation_batch without compact mode for examples.\n\
             2. Translate the numbered items naturally. Preserve each leaf's format conversions, flags, width, length and precision. Use positions for reordered arguments.\n\
             3. Consult each item's path, comment, context, examples and glossary rules. Report unavailable guidance.\n\
-            4. Preview submit_translation_batch with dry_run=true, the returned batch_id and translations containing each id once and values for exactly its targets. Inspect rejected, warnings and guidance.issues.\n\
+            4. Preview submit_translation_batch with dry_run=true and the returned batch_id. Send each id once and values for exactly its targets. If advertised, use locale=\"{locale}\" and values_by_id (string IDs mapped to text), otherwise use translations rows. Inspect rejected, warnings and guidance.issues.\n\
             5. Correct the whole batch and commit with dry_run=false. Accepted drafts stay needs_review. Stop after this batch. If input changed release the reservation and reassess the new text.\n\
             \n\
             Guidelines:\n\
@@ -182,22 +182,19 @@ impl XcStringsMcpServer {
         let content = format!(
             "Complete translation workflow for {file_path} \u{2192} {locale}.\n\
             \n\
-            Step 1: Check get_translation_status for file_path=\"{file_path}\" and locales=[\"{locale}\"]. Pass this file_path throughout. Resume your interrupted assignment via resume_translation_batch.\n\
+            Check tools/list for supported schemas. Pass file_path=\"{file_path}\" throughout. If parallel work is authorized, the coordinator checks the glossary and initial get_translation_status across assigned locales, then starts one worker per locale. Use separate MCP connections and private scratch directories with shared Unix socket workers, identical canonical paths and one glossary. Never copy catalogs or edit app code.\n\
             \n\
-            Step 2: Call get_translation_batch for the same locales. Translate each item for exactly its targets. Use comment, context, examples, glossary and substitution metadata where present. Preserve format arguments and respect the returned plural and device paths.\n\
+            Worker for {locale} only (a solo translator also coordinates)\n\
+            1. Check get_translation_status for locales=[\"{locale}\"]. Hold one active batch. Save each claim receipt (file, locale, batch_id, expires_at) locally. Start with get_translation_batch for locales=[\"{locale}\"], limit=250, lease_seconds=1800. Use compact=true on claim and resume if advertised. In compact mode missing text means the key, and omitted targets inherit top-level targets. An omitted path means [].\n\
+            2. Translate each form in context without external services or old target copies. Keep id, source, key, path, comment, glossary and substitution metadata together. For ambiguous labels use resume_translation_batch without compact mode for examples and inspect the call site. Flag uncertainty. Preserve numbers, units, format arguments and positions, %%, newlines, Markdown and product names. Never merge equal text across screens or edit catalogs directly.\n\
+            3. Preview submit_translation_batch with dry_run=true, batch_id and each ID exactly once. If advertised, use locale=\"{locale}\" and values_by_id (string IDs mapped to text), otherwise use translations with id and values for exactly its targets. Use native checks for typed paths, plurals and format arguments. Inspect rejected, warnings and guidance.issues. Rejection saves nothing. Fix the cause and preview again. Keep valid prose despite advisory warnings.\n\
+            4. Repeat a successful preview with dry_run=false to save needs_review drafts. Keep commit receipts local. Only for exact reconciliation, append private JSONL per committed field with file, locale, key, path, status, value. Track uncertain outcomes separately. Never count previews.\n\
+            5. Check status near expiry or after a lost response. Match your claim receipt before resume_translation_batch or release_translation_batch. If the lease is gone, check affected values with get_key before retrying. Reassess changed or expired inputs. Never carry IDs between batches. Claim again after each commit until empty. Check your status in each file. Return only counts (remaining, reserved, failed, pending_review, blocked) and unresolved addresses. Never auto-approve drafts.\n\
             \n\
-            Step 3: Preview submit_translation_batch with dry_run=true, batch_id and translations containing each id once with its values. Inspect rejected, warnings and guidance.issues. Correct and submit the whole batch with dry_run=false. This saves needs_review drafts.\n\
-            \n\
-            Step 4: Repeat until there are no assignments. Check get_translation_status again. Report remaining, reserved, failed, pending_review and blocked separately. If inputs changed, release_translation_batch and translate fresh inputs. Never auto-approve drafts.\n\
-            \n\
-            Step 5: Validate\n\
-            \x20 Call validate_translations to check blocking errors and non-blocking warnings\n\
-            \x20 Fix blocking problems; review ambiguous percent-in-prose warnings in context\n\
-            \n\
-            Step 6: Separate review and final check\n\
-            \x20 Report the drafted work and get_review_queue. Use review_translations for explicit acceptance; never auto-approve to reach 100%. Call get_coverage; only claim completion after required leaves are approved and current\n\
-            \x20 Intentional blank translated leaves are complete; missing/new/needs_review leaves and unknown shapes/locales are incomplete\n\
-            \x20 Summarize accepted counts and final progress. get_diff does not report translation changes",
+            Coordinator only, after all workers stop and requests settle\n\
+            Run check_translations once per catalog, sequentially, with file_path and all assigned locales together. If absent from tools/list, use get_translation_status, validate_translations and get_review_queue per advertised schemas.\n\
+            Read summary, by_locale, tracking and glossary_status. Only problems are listed. Warnings and terminology are counted. Set include_advisories=true for their rows. Follow offset=next_offset until null with expected_report_version=report_version from page one. Restart stale reports at offset=0.\n\
+            Check empty_target in context and preserve intentional blank translations. Send only affected addresses, source and diagnostics back for correction. Recheck only changed catalogs. Verify exact writes separately against journals if needed. Drafts may remain even with no problems. Reserve get_review_queue and review_translations for explicit review. Check get_coverage before claiming readiness. Missing, new, needs_review and unsupported leaves remain incomplete.",
             file_path = params.file_path,
             locale = params.locale,
         );

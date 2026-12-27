@@ -22,7 +22,7 @@ xcstrings-mcp is a small Rust process that sits between the assistant and the fi
 
 ## Features
 
-- 37 MCP tools, 8 prompts, and 13 CLI commands for the full translation lifecycle
+- 38 MCP tools, 8 prompts, and 13 CLI commands for the full translation lifecycle
 - Batch translation that fits the context window: pull 50–100 keys at a time
 - Recursive Apple plural, device, substitution, and supported chained variations, with typed paths for individual translation leaves
 - Format-argument and CLDR plural validation that follows Foundation: lost, swapped or mistyped arguments are refused, also inside plural and substitution forms and next to unspaced Chinese, Japanese or Korean text (`%lld日`)
@@ -212,8 +212,15 @@ For missing translations, pass the catalog path directly to [translation batches
 One request can reserve several languages, even with multiple agents sharing the same catalog.
 
 ```
-get_translation_status → get_translation_batch → submit_translation_batch
+get_translation_status → get_translation_batch → submit_translation_batch → check_translations
 ```
+
+For parallel work, assign one locale per worker. Use `compact: true` to omit
+examples and repeated fields. A worker can submit `locale` and `values_by_id`
+instead of repeating the target on every row. Once workers finish, run
+`check_translations` once per catalog with all target locales. Its summary and
+paged problems cover missing forms, structure, format arguments and terminology.
+Valid drafts stay pending for human review.
 
 For direct edits and review, use the existing workflow.
 
@@ -247,6 +254,7 @@ Every tool carries MCP annotations (`readOnlyHint`, `destructiveHint`), so a cli
 | `get_translation_batch` | Reserve missing forms and receive local IDs, context and terminology |
 | `submit_translation_batch` | Validate a complete batch by ID and save drafts atomically |
 | `get_translation_status` | Check progress by locale or list active batches across a catalog |
+| `check_translations` | Check multiple locales in one snapshot and return totals with only problem rows |
 | `resume_translation_batch` | Retrieve an active batch after a restart |
 | `release_translation_batch` | Return an abandoned assignment to the queue |
 | `get_untranslated` | Get untranslated strings with batching; `format_specifiers` lists definite arguments only |

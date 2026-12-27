@@ -42,7 +42,7 @@ discover_files({"directory":"."})
 ```
 Returns all `.xcstrings` and legacy `.strings`/`.stringsdict` paths in the project immediately.
 Pass the same explicit `file_path` on every call when working with multiple catalogs or agents.
-Check the connected server's actual tools and argument schemas. In Codex, look up the
+Check the connected server's `tools/list` for names and argument schemas. In Codex, look up the
 available names with `ALL_TOOLS` and invoke the matching `tools` methods through
 `functions.exec` when exposed there. Other hosts may expose the tools directly.
 The examples below use unprefixed tool names.
@@ -57,8 +57,8 @@ configuration or replace an installed binary without their approval.
 
 ### Translate missing strings with batch tools
 
-When all five batch tools are available, pass the path directly. No preliminary parse
-is needed. Request several target locales together. Here the catalog has just one
+When the five reservation tools below are available, pass the path directly. No preliminary parse
+is needed. A solo translator can request several locales together. Here the catalog has one
 missing item for both languages. Replace the ID and values with the actual results.
 
 ```
@@ -76,7 +76,7 @@ submit_translation_batch({"file_path":"Localizable.xcstrings","batch_id":"<retur
 - Request the next batch until no items remain. Empty `new` is a normal Xcode placeholder.
   `remaining` includes `reserved`. `completed` includes `pending_review` drafts.
   Report blocked items, missing translations and pending reviews separately.
-  Finish with `validate_translations` and `get_review_queue`. Never auto-approve.
+  Use the final check below once drafting stops. Never auto-approve.
 - After interruption or a lost response check status. Recover your own active ID or
   release abandoned work. Changed input or expired reservation requires fresh work.
   Never attach old translations to new IDs without rechecking the source and context.
@@ -86,12 +86,58 @@ resume_translation_batch({"file_path":"Localizable.xcstrings","batch_id":"<activ
 release_translation_batch({"file_path":"Localizable.xcstrings","batch_id":"<abandoned batch_id>"})
 ```
 
-When parallel delegation is authorized, give each worker the same canonical catalog path,
-glossary path and assigned locales. In Codex use `collaboration.spawn_agent` when available,
-track assignments with `collaboration.list_agents`, and collect results with
-`collaboration.wait_agent`. Each worker claims its own batch. Do not copy one batch to
-several workers. Workers can share a locale. An empty response while others have
-reservations is a reason to check status before declaring completion.
+### Parallel translation when delegation is authorized
+
+**Coordinator.** Discover catalogs once. Check batch tools, glossary access and initial
+`get_translation_status` across assigned locales. Start one worker per locale with its own
+MCP connection and scratch directory. Share canonical paths, glossary, project rules and Unix
+socket workers. Avoid `--no-shared-worker`, catalog copies and app edits. In Codex use
+`collaboration.spawn_agent`, `collaboration.list_agents` and `collaboration.wait_agent` when available.
+
+**Worker prompt.** Draft only {locale} via MCP. Do not use outside services or old target copies.
+
+1. Check status for your locale in each file. Claim one active batch at a time with
+   `locales:["{locale}"]`, starting at `limit:250` keys and `lease_seconds:1800`. Check status near expiry.
+2. If advertised, use `compact:true` on claim and resume. Inherit omitted `targets` from the
+   batch and omitted `text` from `key`. An omitted path means `[]`. Keep IDs, source, key,
+   path, comments, context and relevant terms together. Resume without compact mode for examples.
+   Check ambiguous labels at the call site. Flag uncertainty. Translate each form in its screen
+   context. Preserve units, numbers, `%%`, line breaks, Markdown and product names.
+3. Use the preview and commit steps above. If advertised, replace `translations` with
+   `"locale":"de","values_by_id":{"1":"Öffnen"}` for a single locale, adapting IDs and values.
+   Use native checks for typed paths, plurals and format arguments. Avoid custom validation scripts.
+   Review advisories in context. Keep valid wording.
+4. Save the claim receipt (file, locale, batch_id, expires_at) locally on reservation. Keep
+   commit receipts. Only for exact reconciliation, append private JSONL per committed field
+   with `file, locale, key, path, status, value`. Keep corrections and unresolved outcomes
+   separate from confirmed writes. Never count previews. Check status after lost replies. If the lease
+   disappeared, verify affected values via `get_key` before retrying. Match claim receipts
+   before resuming or releasing your own leases. Never carry IDs between batches.
+5. Claim again after each commit. Finish with your own status across files. Return only counts
+   and unresolved addresses. Leave catalog checks and review queues to the coordinator.
+
+### Final check by the coordinator or solo translator
+
+After all workers stop and requests settle, check catalogs sequentially, all assigned locales
+together in one report per catalog. Always pass `file_path` and the required `locales`.
+
+```
+check_translations({"file_path":"Localizable.xcstrings","locales":["de","fr"]})
+```
+
+Read `summary`, `by_locale`, `tracking` and `glossary_status`. Only `problems` are listed, including
+missing forms, reservations, blockers, failures, format errors and source changes. Check
+`empty_target` in context. Preserve intentional blank translations. Warnings and
+terminology issues are counted. Set `include_advisories:true` for their rows (default false).
+Start at `offset:0` with `limit` 1–100 (default 20). Until `next_offset` is null, use it as
+`offset` with `expected_report_version` from the first `report_version`. Keep filters fixed.
+Restart a stale report. If the tool is absent, use status, `validate_translations` and
+`get_review_queue` according to the advertised schemas.
+
+Send only problem addresses, source and diagnostics to the relevant worker. Recheck only
+changed catalogs. For exact write verification compare current values separately against
+journals by file, locale, key and path. Flag duplicate addresses. Repeated wording is fine.
+A clean report can include pending drafts. Reserve the full queue for actual review.
 
 ### File workflow for large jobs
 

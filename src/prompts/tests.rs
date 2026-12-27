@@ -21,6 +21,10 @@ fn translate_batch_returns_content() {
         panic!("expected text")
     };
     assert!(text.contains("get_translation_batch with locales=[\"uk\"], limit=10"));
+    assert!(text.contains("tools/list"));
+    assert!(text.contains("compact=true"));
+    assert!(text.contains(r#"locale="uk" and values_by_id"#));
+    assert!(text.contains("otherwise use translations"));
     assert!(text.contains("format conversions, flags, width, length and precision"));
     assert!(text.contains("Use positions for reordered arguments"));
     assert!(text.contains("submit_translation_batch with dry_run=true"));
@@ -43,7 +47,7 @@ fn translate_batch_default_count() {
     let ContentBlock::Text(TextContent { ref text, .. }) = result.messages[0].content else {
         panic!("expected text")
     };
-    assert!(text.contains("20"));
+    assert!(text.contains(r#"locales=["de"], limit=20"#));
 }
 
 #[test]
@@ -81,6 +85,48 @@ fn full_translate_returns_content() {
     };
     assert!(text.contains("ja"));
     assert!(text.contains("/App/L.xcstrings"));
+    assert!(text.contains(r#"locales=["ja"], limit=250, lease_seconds=1800"#));
+    assert!(text.contains("one active batch"));
+    assert!(text.contains("compact=true"));
+    assert!(text.contains("missing text means the key"));
+    assert!(text.contains("top-level targets"));
+    assert!(text.contains(r#"locale="ja" and values_by_id"#));
+    assert!(text.contains("otherwise use translations"));
+    assert!(text.contains("key, path, comment"));
+    assert!(text.contains("resume_translation_batch"));
+    assert!(text.contains("release_translation_batch"));
+    assert!(text.contains("file, locale, batch_id, expires_at"));
+    assert!(text.contains("Only for exact reconciliation"));
+    assert!(text.contains("file, locale, key, path, status, value"));
+    assert!(text.contains("get_key before retrying"));
+    assert!(text.contains("Never auto-approve"));
+    let (preview, commit) = text.split_once("dry_run=false").unwrap();
+    assert!(preview.contains("submit_translation_batch with dry_run=true"));
+    assert!(commit.contains("needs_review"));
+}
+
+#[test]
+fn full_translate_reserves_catalog_checks_for_the_coordinator() {
+    let text = text_of(
+        make_server().full_translate(Parameters(FullTranslateParams {
+            locale: "fr".into(),
+            file_path: "/App/F.xcstrings".into(),
+        })),
+    );
+
+    let (worker, coordinator) = text.split_once("Coordinator only").unwrap();
+    assert!(worker.contains("get_translation_status"));
+    assert!(!worker.contains("check_translations"));
+    assert!(!worker.contains("get_review_queue"));
+    assert!(!worker.contains("validate_translations"));
+    assert!(coordinator.contains("after all workers stop"));
+    assert!(coordinator.contains("check_translations once per catalog"));
+    assert!(coordinator.contains("all assigned locales together"));
+    assert!(coordinator.contains("offset=next_offset"));
+    assert!(coordinator.contains("expected_report_version=report_version"));
+    assert!(coordinator.contains("Recheck only changed catalogs"));
+    assert!(coordinator.contains("tools/list"));
+    assert!(coordinator.contains("validate_translations"));
 }
 
 #[test]
