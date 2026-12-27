@@ -1,3 +1,4 @@
+mod compact;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
@@ -33,6 +34,9 @@ pub(crate) struct GetUntranslatedParams {
     /// Offset for pagination (default 0). Set to previous offset + batch_size to get the next page.
     #[serde(default)]
     pub offset: usize,
+    /// Translation-only output. Omit leaf workflow tokens and duplicate leaf source_text (use the unit source_text). Defaults to false.
+    #[serde(default)]
+    pub compact: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -80,7 +84,11 @@ pub(crate) async fn handle_get_untranslated(
         has_more,
     };
 
-    read_result(result, &snapshot, &view)
+    let mut response = read_result(result, &snapshot, &view)?;
+    if params.compact {
+        compact::for_translation(&mut response);
+    }
+    Ok(response)
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -334,6 +342,7 @@ mod tests {
         let cache = Mutex::new(FileCache::new());
 
         let params = GetUntranslatedParams {
+            compact: false,
             file_path: Some("/test/file.xcstrings".to_string()),
             locale: "de".to_string(),
             locales: None,
@@ -359,6 +368,7 @@ mod tests {
         handle_parse(&store, &cache, parse_params).await.unwrap();
 
         let params = GetUntranslatedParams {
+            compact: false,
             file_path: None,
             locale: "uk".to_string(),
             locales: None,
@@ -377,6 +387,7 @@ mod tests {
         let cache = Mutex::new(FileCache::new());
 
         let params = GetUntranslatedParams {
+            compact: false,
             file_path: None,
             locale: "de".to_string(),
             locales: None,

@@ -56,12 +56,26 @@ pub(crate) async fn handle_submit_translations(
         return Err(XcStringsError::NotXcStrings { path });
     }
     let _write_guard = write_lock.lock().await;
-    let snapshot = CatalogSnapshot::load(store, &path)?;
+    let queued = if params.dry_run {
+        None
+    } else {
+        store.submission_queue(&path)?
+    };
+    let (ticket, prior) = if let Some(queue) = queued {
+        let identity = queue.identity().to_owned();
+        let before = store.read_bytes(&identity)?;
+        (Some(queue.enter().await?), Some((identity, before)))
+    } else {
+        (None, None)
+    };
+    let mut snapshot = CatalogSnapshot::load(store, &path)?;
+    if let Some((identity, before)) = prior {
+        validation::check_queued_inputs(&snapshot, &identity, &before, &params.translations)?;
+    }
     let identity = snapshot.identity.clone();
     let validation = validation::guarded(&snapshot, &params.translations)?;
     let guidance = GuidanceSnapshot::load(store, glossary_path);
-    // The native snapshot remains immutable for both source and sidecar guards.
-    let mut file = snapshot.catalog.clone();
+    // The original catalog and sidecar bytes remain untouched for the commit guards.
     if !params.continue_on_error && !validation.rejected.is_empty() {
         let rejected = params
             .translations
@@ -85,7 +99,7 @@ pub(crate) async fn handle_submit_translations(
             .collect();
         return response(
             &guidance,
-            &file,
+            &snapshot.catalog,
             &snapshot.workflow.contexts,
             SubmitResult {
                 rejected,
@@ -102,7 +116,7 @@ pub(crate) async fn handle_submit_translations(
         .filter(|(index, _)| !validation.rejected_indices.contains(index))
         .map(|(_, request)| request.clone())
         .collect();
-    let mut result = merger::merge_translations(&mut file, &accepted);
+    let mut result = merger::merge_translations(&mut snapshot.catalog, &accepted);
     result.rejected.extend(validation.rejected);
     result.dry_run = params.dry_run;
     if !params.continue_on_error && !result.rejected.is_empty() {
@@ -123,7 +137,7 @@ pub(crate) async fn handle_submit_translations(
             .collect();
         return response(
             &guidance,
-            &file,
+            &snapshot.catalog,
             &snapshot.workflow.contexts,
             SubmitResult {
                 rejected,
@@ -133,14 +147,23 @@ pub(crate) async fn handle_submit_translations(
             validation.warnings,
         );
     }
-    if !params.dry_run && result.accepted > 0 {
-        snapshot.write_catalog(store, &file)?;
+    let commit = !params.dry_run && result.accepted > 0;
+    let counts = (result.accepted, result.rejected.len());
+    let reply = response(
+        &guidance,
+        &snapshot.catalog,
+        &snapshot.workflow.contexts,
+        result,
+        validation.warnings,
+    )?;
+    if commit {
+        let bytes = snapshot.write_catalog(store, &snapshot.catalog)?;
         match store.modified_time(&identity) {
             Ok(modified) => cache.lock().await.insert(
                 identity,
                 CachedFile {
                     path,
-                    content: file.clone(),
+                    content: super::parse::CachedContent::from_bytes(bytes, &snapshot.catalog),
                     modified,
                 },
             ),
@@ -153,18 +176,9 @@ pub(crate) async fn handle_submit_translations(
             }
         }
     }
-    mcp_log(&format!(
-        "{} accepted, {} rejected",
-        result.accepted,
-        result.rejected.len()
-    ));
-    response(
-        &guidance,
-        &file,
-        &snapshot.workflow.contexts,
-        result,
-        validation.warnings,
-    )
+    drop(ticket);
+    mcp_log(&format!("{} accepted, {} rejected", counts.0, counts.1));
+    Ok(reply)
 }
 
 #[cfg(test)]

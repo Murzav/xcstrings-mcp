@@ -1,5 +1,10 @@
 mod cli;
 
+// Repeated large catalogs leave many freed small allocations resident on macOS.
+#[cfg(target_os = "macos")]
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;

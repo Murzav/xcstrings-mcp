@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use super::FilePrecondition;
 use crate::error::XcStringsError;
 
+#[derive(Clone, Copy)]
 pub(super) enum ExpectedContent<'a> {
     Any,
     Exact(Option<&'a [u8]>),
@@ -31,7 +32,8 @@ fn write_with_replace(
     let lock_path = stable_lock_path(target)?;
     let lock_file = open_stable_lock(&lock_path)?;
     lock_exclusive(&lock_file)?;
-    write_locked(target, content, expected, replace)
+    verify_lock(&lock_path, &lock_file)?;
+    write_locked(target, content, expected, &[], replace)
 }
 
 pub(super) fn write_guarded(
@@ -54,11 +56,12 @@ pub(super) fn write_guarded(
     // absent target has distinct canonical-parent plus filename spellings.
     let mut locks = Vec::with_capacity(paths.len());
     for path in paths {
-        let lock = open_stable_lock(&stable_lock_path(path)?)?;
+        let lock_path = stable_lock_path(path)?;
+        let lock = open_stable_lock(&lock_path)?;
         let metadata = lock.metadata()?;
-        locks.push(((metadata.dev(), metadata.ino()), lock));
+        locks.push(((metadata.dev(), metadata.ino()), lock, lock_path));
     }
-    locks.sort_unstable_by_key(|(identity, _)| *identity);
+    locks.sort_unstable_by_key(|(identity, ..)| *identity);
     if locks.windows(2).any(|pair| pair[0].0 == pair[1].0) {
         return Err(XcStringsError::InvalidPath {
             path: target.to_path_buf(),
@@ -67,8 +70,9 @@ pub(super) fn write_guarded(
     }
     // Physical identity gives every cooperating process the same ordering.
     // Keep every descriptor alive until replacement completes.
-    for (_, lock) in &locks {
+    for (_, lock, path) in &locks {
         lock_exclusive(lock)?;
+        verify_lock(path, lock)?;
     }
     for input in inputs {
         compare_expected(input.path, ExpectedContent::Exact(input.expected))?;
@@ -77,6 +81,7 @@ pub(super) fn write_guarded(
         target,
         content,
         ExpectedContent::Exact(expected),
+        inputs,
         |temp, target| fs::rename(temp, target),
     )
 }
@@ -85,6 +90,7 @@ fn write_locked(
     target: &Path,
     content: &str,
     expected: ExpectedContent<'_>,
+    inputs: &[FilePrecondition<'_>],
     replace: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
 ) -> Result<(), XcStringsError> {
     let directory = target.parent().ok_or_else(|| XcStringsError::InvalidPath {
@@ -96,14 +102,30 @@ fn write_locked(
     cleanup_orphan(&temp_path)?;
     compare_expected(target, expected)?;
     let permissions = writable_target_permissions(target)?;
-    let result = write_and_replace(&temp_path, target, directory, content, permissions, replace);
+    // An editor may ignore advisory locks during the temp file write.
+    // Recheck after fsync, as close as possible to the atomic rename.
+    let result = write_and_replace(
+        &temp_path,
+        target,
+        directory,
+        content,
+        permissions,
+        |temp, target| {
+            for input in inputs {
+                compare_expected(input.path, ExpectedContent::Exact(input.expected))?;
+            }
+            compare_expected(target, expected)?;
+            replace(temp, target)?;
+            Ok(())
+        },
+    );
     if result.is_err() {
         let _ = fs::remove_file(&temp_path);
     }
     result
 }
 
-fn open_stable_lock(lock_path: &Path) -> Result<fs::File, XcStringsError> {
+pub(super) fn open_stable_lock(lock_path: &Path) -> Result<fs::File, XcStringsError> {
     match fs::symlink_metadata(lock_path) {
         Ok(metadata) => validate_lock_metadata(lock_path, &metadata)?,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -123,6 +145,11 @@ fn open_stable_lock(lock_path: &Path) -> Result<fs::File, XcStringsError> {
                 error.into()
             }
         })?;
+    verify_lock(lock_path, &file)?;
+    Ok(file)
+}
+
+pub(super) fn verify_lock(lock_path: &Path, file: &fs::File) -> Result<(), XcStringsError> {
     let opened = file.metadata()?;
     let linked = fs::symlink_metadata(lock_path).map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
@@ -136,7 +163,7 @@ fn open_stable_lock(lock_path: &Path) -> Result<fs::File, XcStringsError> {
     if opened.dev() != linked.dev() || opened.ino() != linked.ino() {
         return Err(invalid_lock(lock_path));
     }
-    Ok(file)
+    Ok(())
 }
 
 fn validate_lock_metadata(lock_path: &Path, metadata: &fs::Metadata) -> Result<(), XcStringsError> {
@@ -180,7 +207,7 @@ fn cleanup_orphan(temp_path: &Path) -> Result<(), XcStringsError> {
     }
 }
 
-fn stable_lock_path(target: &Path) -> Result<PathBuf, XcStringsError> {
+pub(super) fn stable_lock_path(target: &Path) -> Result<PathBuf, XcStringsError> {
     let file_name = target
         .file_name()
         .and_then(|name| name.to_str())
@@ -280,7 +307,7 @@ fn write_and_replace(
     directory: &Path,
     content: &str,
     permissions: Option<fs::Permissions>,
-    replace: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
+    replace: impl FnOnce(&Path, &Path) -> Result<(), XcStringsError>,
 ) -> Result<(), XcStringsError> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);

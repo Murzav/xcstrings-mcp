@@ -1,23 +1,28 @@
+use std::borrow::Cow;
 use std::fmt;
 
-use serde::de::{DeserializeOwned, MapAccess, SeqAccess, Visitor};
+use serde::de::{MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value};
 
 /// Original property order and explicit nulls, without a duplicate catalog tree.
 #[derive(Debug, Clone, Default)]
 pub struct ObjectLayout {
-    fields: Vec<(String, bool)>,
+    fields: Vec<(Cow<'static, str>, bool)>,
 }
 
 impl ObjectLayout {
-    pub(super) fn capture(fields: &Map<String, Value>) -> Self {
-        Self {
-            fields: fields
-                .iter()
-                .map(|(k, v)| (k.clone(), v.is_null()))
-                .collect(),
+    pub(super) fn record(&mut self, name: Cow<'static, str>, null: bool) {
+        // The two most frequent objects are {stringUnit} and {state, value}.
+        // Avoid the default four-element allocation on every localization.
+        if self.fields.is_empty() {
+            self.fields.reserve_exact(2);
         }
+        self.fields.push((name, null));
+    }
+
+    pub(super) fn names(&self) -> impl Iterator<Item = &str> {
+        self.fields.iter().map(|(name, _)| name.as_ref())
     }
 
     pub(super) fn contains(&self, name: &str) -> bool {
@@ -32,44 +37,47 @@ impl ObjectLayout {
     pub fn forget(&mut self, name: &str) {
         self.fields.retain(|(key, _)| key != name);
     }
+}
 
-    pub(super) fn arrange(&self, mut fields: Map<String, Value>) -> Map<String, Value> {
-        let mut ordered = Map::new();
-        for (name, _) in &self.fields {
-            if let Some(value) = fields.shift_remove(name) {
-                ordered.insert(name.clone(), value);
+/// IndexMap normally replaces duplicate keys. Reject them before consuming
+/// the value, including in maps keyed by device category.
+pub(super) struct UniqueMap<K, V>(pub super::OrderedMap<K, V>);
+
+impl<'de, K, V> Deserialize<'de> for UniqueMap<K, V>
+where
+    K: Deserialize<'de> + Eq + std::hash::Hash,
+    V: Deserialize<'de>,
+{
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct MapVisitor<K, V>(std::marker::PhantomData<(K, V)>);
+        impl<'de, K, V> Visitor<'de> for MapVisitor<K, V>
+        where
+            K: Deserialize<'de> + Eq + std::hash::Hash,
+            V: Deserialize<'de>,
+        {
+            type Value = UniqueMap<K, V>;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a map with unique members")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut entries = super::OrderedMap::new();
+                while let Some(name) = map.next_key::<String>()? {
+                    let key =
+                        K::deserialize(serde::de::value::StrDeserializer::<A::Error>::new(&name))?;
+                    if entries.contains_key(&key) {
+                        return Err(duplicate(&name));
+                    }
+                    entries.insert(key, map.next_value()?);
+                }
+                Ok(UniqueMap(entries))
             }
         }
-        ordered.extend(fields);
-        ordered
+        deserializer.deserialize_map(MapVisitor(std::marker::PhantomData))
     }
 }
 
-pub(super) fn required<T: DeserializeOwned>(
-    fields: &mut Map<String, Value>,
-    name: &str,
-) -> Result<T, String> {
-    let value = fields
-        .shift_remove(name)
-        .ok_or_else(|| format!("missing field `{name}`"))?;
-    serde_json::from_value(value).map_err(|e| e.to_string())
-}
-
-pub(super) fn optional<T: DeserializeOwned>(
-    fields: &mut Map<String, Value>,
-    name: &str,
-) -> Result<Option<T>, String> {
-    match fields.shift_remove(name) {
-        Some(value) => serde_json::from_value(value).map_err(|e| e.to_string()),
-        None => Ok(None),
-    }
-}
-
-pub(super) fn default_true(fields: &mut Map<String, Value>, name: &str) -> Result<bool, String> {
-    match fields.shift_remove(name) {
-        Some(value) => serde_json::from_value(value).map_err(|e| e.to_string()),
-        None => Ok(true),
-    }
+pub(super) fn duplicate<E: serde::de::Error>(name: &str) -> E {
+    E::custom(format!("duplicate JSON member '{name}'"))
 }
 
 /// Key under which serde_json's `arbitrary_precision` hands a number to a visitor
@@ -84,7 +92,7 @@ fn number<E: serde::de::Error>(text: &str) -> Result<UniqueValue, E> {
 }
 
 /// Reject duplicate members at every physical level, including future metadata.
-/// The temporary Value is consumed while constructing the typed catalog.
+/// Only unknown metadata needs a generic tree when parsing a catalog.
 pub(crate) struct UniqueValue(pub Value);
 
 impl<'de> Deserialize<'de> for UniqueValue {
@@ -171,40 +179,87 @@ macro_rules! catalog_object {
         }
         impl<'de> serde::Deserialize<'de> for $name {
             fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-                let layout::UniqueValue(value) = serde::Deserialize::deserialize(deserializer)?;
-                let serde_json::Value::Object(mut fields) = value else {
-                    return Err(serde::de::Error::custom(concat!(stringify!($name), " must be an object")));
-                };
-                let layout = ObjectLayout::capture(&fields);
-                $(let $field = layout::$mode(&mut fields, $wire).map_err(serde::de::Error::custom)?;)*
-                Ok(Self { $($field,)* extra: fields.into_iter().collect(), layout })
+                struct ObjectVisitor;
+                impl<'de> serde::de::Visitor<'de> for ObjectVisitor {
+                    type Value = $name;
+                    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                        f.write_str(concat!(stringify!($name), " must be an object"))
+                    }
+                    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<$name, A::Error> {
+                        let mut obj = $name::default();
+                        while let Some(name) = map.next_key::<String>()? {
+                            match name.as_str() {
+                                $($wire => {
+                                    if obj.layout.contains($wire) {
+                                        return Err(layout::duplicate($wire));
+                                    }
+                                    let null = catalog_object!(@read map obj $field $mode);
+                                    obj.layout.record(std::borrow::Cow::Borrowed($wire), null);
+                                },)*
+                                _ => {
+                                    if obj.extra.contains_key(&name) {
+                                        return Err(layout::duplicate(&name));
+                                    }
+                                    let layout::UniqueValue(value) = map.next_value()?;
+                                    obj.layout.record(std::borrow::Cow::Owned(name.clone()), value.is_null());
+                                    obj.extra.insert(name, value);
+                                }
+                            }
+                        }
+                        $(if matches!(stringify!($mode), "required" | "required_map") && !obj.layout.contains($wire) {
+                            return Err(serde::de::Error::missing_field($wire));
+                        })*
+                        Ok(obj)
+                    }
+                }
+                deserializer.deserialize_map(ObjectVisitor)
             }
         }
         impl serde::Serialize for $name {
             fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-                let mut fields = serde_json::Map::new();
-                $(catalog_object!(@field fields self $field $wire $mode);)*
+                use serde::ser::SerializeMap;
+                let mut map = serializer.serialize_map(None)?;
+                // Replay the original order, then append newly introduced fields.
+                for name in self.layout.names() {
+                    match name {
+                        $($wire => catalog_object!(@emit map self $field $wire $mode),)*
+                        _ => if let Some(value) = self.extra.get(name) { map.serialize_entry(name, value)?; },
+                    }
+                }
+                $(if !self.layout.contains($wire) { catalog_object!(@emit map self $field $wire $mode); })*
                 for (name, value) in &self.extra {
                     if matches!(name.as_str(), $($wire)|*) {
                         return Err(serde::ser::Error::custom(format!("extra field '{name}' conflicts with a known field")));
                     }
-                    // Serialization needs owned Values; persistent metadata stays single-copy.
-                    fields.insert(name.clone(), value.clone());
+                    if !self.layout.contains(name) { map.serialize_entry(name, value)?; }
                 }
-                self.layout.arrange(fields).serialize(serializer)
+                map.end()
             }
         }
     };
-    (@field $fields:ident $self:ident $field:ident $wire:literal required) => {
-        $fields.insert($wire.into(), serde_json::to_value(&$self.$field).map_err(serde::ser::Error::custom)?);
+    (@read $map:ident $obj:ident $field:ident required_map) => {{
+        $obj.$field = $map.next_value::<layout::UniqueMap<_, _>>()?.0; false
+    }};
+    (@read $map:ident $obj:ident $field:ident optional_map) => {{
+        $obj.$field = $map.next_value::<Option<layout::UniqueMap<_, _>>>()?.map(|v|v.0); $obj.$field.is_none()
+    }};
+    (@read $map:ident $obj:ident $field:ident optional) => {{
+        $obj.$field = $map.next_value()?; $obj.$field.is_none()
+    }};
+    (@read $map:ident $obj:ident $field:ident $mode:ident) => {{
+        $obj.$field = $map.next_value()?; false
+    }};
+    (@emit $map:ident $self:ident $field:ident $wire:literal default_true) => {
+        if !$self.$field || $self.layout.contains($wire) { $map.serialize_entry($wire, &$self.$field)?; }
     };
-    (@field $fields:ident $self:ident $field:ident $wire:literal optional) => {
-        if $self.$field.is_some() || $self.layout.is_null($wire) {
-            $fields.insert($wire.into(), serde_json::to_value(&$self.$field).map_err(serde::ser::Error::custom)?);
-        }
+    (@emit $map:ident $self:ident $field:ident $wire:literal optional_map) => {
+        catalog_object!(@emit $map $self $field $wire optional)
     };
-    (@field $fields:ident $self:ident $field:ident $wire:literal default_true) => {
-        if !$self.$field || $self.layout.contains($wire) { $fields.insert($wire.into(), $self.$field.into()); }
+    (@emit $map:ident $self:ident $field:ident $wire:literal optional) => {
+        if $self.$field.is_some() || $self.layout.is_null($wire) { $map.serialize_entry($wire, &$self.$field)?; }
+    };
+    (@emit $map:ident $self:ident $field:ident $wire:literal $mode:ident) => {
+        $map.serialize_entry($wire, &$self.$field)?
     };
 }
 pub(super) use catalog_object;

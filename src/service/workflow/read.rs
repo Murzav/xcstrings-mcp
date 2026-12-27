@@ -24,8 +24,7 @@ pub fn inspect<'a>(
     file: &'a XcStringsFile,
     document: &WorkflowDocument,
 ) -> Result<WorkflowView<'a>, XcStringsError> {
-    super::identity(catalog_identity)?;
-    super::document::validate(document)?;
+    super::validate_inputs(catalog_identity, document)?;
     let mut keys = BTreeMap::new();
     for key in file.strings.keys() {
         let current = source_snapshot(file, document, key)?;

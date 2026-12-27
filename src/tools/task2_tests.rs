@@ -121,7 +121,13 @@ async fn apply_refreshes_only_an_already_cached_output_without_switching_active_
     assert_eq!(guard.active_path(), Some(&active));
     let output_identity = store.file_identity(&output).unwrap();
     assert_eq!(
-        guard.get(&output_identity).unwrap().content.strings["key"]
+        guard
+            .get(&output_identity)
+            .unwrap()
+            .content
+            .catalog()
+            .unwrap()
+            .strings["key"]
             .comment
             .as_deref(),
         Some("current")
@@ -314,6 +320,16 @@ async fn reparsing_retargeted_symlink_evicts_old_identity_and_keeps_one_active_d
     assert_eq!(entries[0].total_keys, 3);
     assert!(entries[0].is_active);
     assert!(guard.get(&old_identity).is_none());
-    assert_eq!(guard.get(&new_identity).unwrap().content.strings.len(), 3);
+    assert_eq!(
+        guard
+            .get(&new_identity)
+            .unwrap()
+            .content
+            .catalog()
+            .unwrap()
+            .strings
+            .len(),
+        3
+    );
     assert_eq!(guard.active_path(), Some(&alias));
 }

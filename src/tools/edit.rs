@@ -38,7 +38,7 @@ pub(crate) async fn refresh_cache(
             identity,
             CachedFile {
                 path: display_path.into(),
-                content,
+                content: content.into(),
                 modified,
             },
         ),

@@ -13,7 +13,7 @@ pub type OrderedMap<K, V> = IndexMap<K, V>;
 
 catalog_object!(XcStringsFile {
     source_language: String = String::new() => "sourceLanguage", required;
-    strings: OrderedMap<String, StringEntry> = OrderedMap::new() => "strings", required;
+    strings: OrderedMap<String, StringEntry> = OrderedMap::new() => "strings", required_map;
     version: String = "1.0".into() => "version", required;
 });
 
@@ -26,13 +26,13 @@ catalog_object!(StringEntry {
     #[schemars(default = "default_should_translate")]
     should_translate: bool = true => "shouldTranslate", default_true;
     comment: Option<String> = None => "comment", optional;
-    localizations: Option<OrderedMap<String, Localization>> = None => "localizations", optional;
+    localizations: Option<OrderedMap<String, Localization>> = None => "localizations", optional_map;
 });
 
 catalog_object!(Localization {
     string_unit: Option<StringUnit> = None => "stringUnit", optional;
     variations: Option<Variations> = None => "variations", optional;
-    substitutions: Option<OrderedMap<String, Substitution>> = None => "substitutions", optional;
+    substitutions: Option<OrderedMap<String, Substitution>> = None => "substitutions", optional_map;
 });
 
 catalog_object!(StringUnit {
@@ -41,8 +41,8 @@ catalog_object!(StringUnit {
 });
 
 catalog_object!(Variations {
-    plural: Option<OrderedMap<String, Localization>> = None => "plural", optional;
-    device: Option<OrderedMap<DeviceCategory, Localization>> = None => "device", optional;
+    plural: Option<OrderedMap<String, Localization>> = None => "plural", optional_map;
+    device: Option<OrderedMap<DeviceCategory, Localization>> = None => "device", optional_map;
 });
 
 catalog_object!(Substitution {

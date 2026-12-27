@@ -41,7 +41,10 @@ pub(crate) async fn resolve_read_snapshot(
         snapshot.identity.clone(),
         CachedFile {
             path: snapshot.display_path.clone(),
-            content: snapshot.catalog.clone(),
+            content: super::parse::CachedContent::from_bytes(
+                snapshot.catalog_bytes.clone(),
+                &snapshot.catalog,
+            ),
             modified,
         },
     );

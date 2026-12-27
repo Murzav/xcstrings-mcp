@@ -240,6 +240,8 @@ async fn reads_after_a_raced_edit_see_both_changes() {
     }
     let cached: Vec<_> = cache.lock().await.files[&PathBuf::from(PATH)]
         .content
+        .catalog()
+        .unwrap()
         .strings
         .keys()
         .cloned()

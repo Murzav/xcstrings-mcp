@@ -11,7 +11,7 @@ use tracing::error;
 fn response(value: Result<serde_json::Value, crate::XcStringsError>) -> Result<String, String> {
     value
         .map_err(|error| error.to_string())
-        .and_then(|value| serde_json::to_string_pretty(&value).map_err(|error| error.to_string()))
+        .and_then(|value| serde_json::to_string(&value).map_err(|error| error.to_string()))
 }
 
 #[tool_router(router = workflow_tool_router, vis = "pub(super)")]
@@ -94,8 +94,7 @@ impl XcStringsMcpServer {
         Parameters(params): Parameters<GetPluralsParams>,
     ) -> Result<String, String> {
         match handle_get_plurals(self.store.as_ref(), &self.cache, params).await {
-            Ok(value) => serde_json::to_string_pretty(&value)
-                .map_err(|e| format!("serialization error: {e}")),
+            Ok(value) => super::encode_response(&value),
             Err(e) => {
                 error!(error = %e, "get_plurals failed");
                 Err(e.to_string())
@@ -120,8 +119,7 @@ impl XcStringsMcpServer {
         )
         .await
         {
-            Ok(value) => serde_json::to_string_pretty(&value)
-                .map_err(|e| format!("serialization error: {e}")),
+            Ok(value) => super::encode_response(&value),
             Err(e) => {
                 error!(error = %e, "get_context failed");
                 Err(e.to_string())

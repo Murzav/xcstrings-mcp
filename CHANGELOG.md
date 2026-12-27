@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ## [Unreleased]
 
+### Added
+- `get_untranslated(compact=true)` returns a smaller translation view with source guards, comments, leaf paths and nonempty diagnostics. The full view remains the default.
+- Concurrent filesystem `submit_translations` calls queue in registration order per catalog. Independent locales can finish without client retries. Changes to the same key and locale while waiting return a conflict.
+
+### Changed
+- Large translation batches use less memory by parsing and writing typed catalog objects directly and caching verified bytes. The macOS executable uses mimalloc to reduce retained memory across long sessions. MCP text responses omit JSON indentation. Xcode formatting is unchanged.
+
+### Fixed
+- Guarded writes recheck lock identity after acquisition and compare inputs again after syncing the temporary file, narrowing the window for races with external edits.
+
 ## [4.0.0] - 2026-12-25
 
 ### Added

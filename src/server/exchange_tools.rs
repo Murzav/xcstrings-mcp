@@ -20,8 +20,7 @@ impl XcStringsMcpServer {
         Parameters(params): Parameters<GetGlossaryParams>,
     ) -> Result<String, String> {
         match handle_get_glossary(self.store.as_ref(), &self.glossary_path, params).await {
-            Ok(value) => serde_json::to_string_pretty(&value)
-                .map_err(|e| format!("serialization error: {e}")),
+            Ok(value) => super::encode_response(&value),
             Err(e) => {
                 error!(error = %e, "get_glossary failed");
                 Err(e.to_string())
@@ -46,8 +45,7 @@ impl XcStringsMcpServer {
         )
         .await
         {
-            Ok(value) => serde_json::to_string_pretty(&value)
-                .map_err(|e| format!("serialization error: {e}")),
+            Ok(value) => super::encode_response(&value),
             Err(e) => {
                 error!(error = %e, "update_glossary failed");
                 Err(e.to_string())
@@ -65,8 +63,7 @@ impl XcStringsMcpServer {
         Parameters(params): Parameters<ExportXliffParams>,
     ) -> Result<String, String> {
         match handle_export_xliff(self.store.as_ref(), &self.cache, params).await {
-            Ok(value) => serde_json::to_string_pretty(&value)
-                .map_err(|e| format!("serialization error: {e}")),
+            Ok(value) => super::encode_response(&value),
             Err(e) => {
                 error!(error = %e, "export_xliff failed");
                 Err(e.to_string())
@@ -92,8 +89,7 @@ impl XcStringsMcpServer {
         )
         .await
         {
-            Ok(value) => serde_json::to_string_pretty(&value)
-                .map_err(|e| format!("serialization error: {e}")),
+            Ok(value) => super::encode_response(&value),
             Err(e) => {
                 error!(error = %e, "import_xliff failed");
                 Err(e.to_string())

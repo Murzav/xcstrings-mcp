@@ -213,3 +213,24 @@ async fn native_partial_batch_saves_only_current_source_requests_as_drafts() {
         serde_json::json!({"state":"needs_review","value":"B Text"})
     );
 }
+
+#[test]
+fn queued_submission_rejects_a_changed_destination_but_allows_other_locales() {
+    let store = MemoryStore::new();
+    let changed = CATALOG.replace(
+        r#""localizations":{"en""#,
+        r#""localizations":{"de":{"stringUnit":{"state":"needs_review","value":"Entfernen"}},"en""#,
+    );
+    store.add_file(PATH, &changed);
+    let current = CatalogSnapshot::load(&store, Path::new(PATH)).unwrap();
+    let mut batch = request(version(&store)).translations;
+    let check = |batch: &[CompletedTranslation]| {
+        validation::check_queued_inputs(&current, Path::new(PATH), CATALOG.as_bytes(), batch)
+    };
+    assert!(
+        matches!(check(&batch),Err(XcStringsError::ConditionalWriteConflict{path,expected_exists:true,actual_exists:true}) if path==Path::new(PATH))
+    );
+    batch[0].locale = "pl".into();
+    check(&batch).unwrap();
+    assert_eq!(store.read(Path::new(PATH)).unwrap(), changed);
+}

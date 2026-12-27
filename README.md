@@ -269,6 +269,30 @@ Every tool carries MCP annotations (`readOnlyHint`, `destructiveHint`), so a cli
 | `rename_key` | Rename a localization key, keeping translations, review state and context |
 | `merge_xcstrings` | Three-way semantic merge of complete catalogs with stable conflicts, resolutions, validation delta, and exact-byte CAS apply |
 
+### Large translation jobs
+
+For translation, request `get_untranslated({"locale":"de","batch_size":40,"compact":true})`.
+Use the unit's `source_text` unless a leaf supplies its own. Missing `diagnostics`,
+`format_specifiers` and `substitutions` lists are empty. Keep the unit's `source_version`
+and each required leaf's exact `path`. An empty `new` value is a normal untranslated
+slot. Existing drafts still need review. The compact view omits leaf workflow tokens
+and reports `native_state` only if it differs from the effective state. Leave
+`compact` off for the full review metadata. Both views use identical validation on submit.
+
+Separate processes can translate different locales of the same catalog. Filesystem
+`submit_translations` calls register in a per-catalog FIFO before validation and
+commit. Order starts at registration, not model invocation. Waiting times out after
+30 seconds. A change to the same key and locale during the wait rejects the batch,
+even if it affected a different plural form. Re-read the destination before retrying.
+This does not detect a destination edit that predates submission. A source change
+still requires a fresh `expected_source_version`.
+
+The queue uses temporary hidden `*.xcstrings-mcp.lock` tickets next to the file.
+The next submission clears abandoned tickets. Leave stable lock files in place.
+Dry runs skip the queue. Other commands, older clients and external editors do not
+join it. Exact input checks run again before rename, but an editor that ignores the
+locks can still race the final rename.
+
 ### Translating Apple variations
 
 Inspect `leaves` from `get_untranslated`, `get_plurals`, or each locale in `get_key.translations`. Each leaf includes its typed `path`, source text, current value/state when present, required/completion flags, and substitution metadata. Copy the returned path into a submission:

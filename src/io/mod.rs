@@ -1,3 +1,5 @@
+mod submission;
+pub use submission::SubmissionQueue;
 mod atomic_write;
 pub mod fs;
 #[cfg(test)]
@@ -16,6 +18,11 @@ pub struct FilePrecondition<'a> {
 }
 
 pub trait FileStore: Send + Sync {
+    /// Filesystem stores can serialize native translation submissions across processes.
+    /// Other stores continue to rely on atomic input checks at commit.
+    fn submission_queue(&self, _path: &Path) -> Result<Option<SubmissionQueue>, XcStringsError> {
+        Ok(None)
+    }
     /// Stable cache identity for a path. Stores without alias awareness retain
     /// the caller's spelling; filesystem stores should canonicalize aliases.
     fn file_identity(&self, path: &Path) -> Result<PathBuf, XcStringsError> {

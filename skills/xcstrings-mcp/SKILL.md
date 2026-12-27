@@ -70,7 +70,9 @@ discover_files({"directory":"."})                         // Step 0: always firs
 // Spawn one subagent per locale simultaneously:
 Subagent per locale:
   read all get_untranslated pages before writing to capture a finite worklist:
-    get_untranslated({"locale":"uk","batch_size":50})
+    get_untranslated({"locale":"uk","batch_size":40,"compact":true})
+    use compact only if listed in the tool schema, otherwise omit it
+    inherit source_text from the unit when absent on a leaf, treat omitted lists as empty
     retain each source_version; preserve existing drafts for review
     inspect leaves and diagnostics; translate each planned leaf once
     submit_translations({"translations":[{"key":"button.save","locale":"uk","expected_source_version":"<copy source_version captured with this input>","path":[],"value":"Зберегти"}]})
@@ -78,8 +80,10 @@ Subagent per locale:
   validate_translations and report get_review_queue for separate acceptance
 ```
 
-Parallelize large jobs, one subagent per locale: writes are atomic and lock-protected. Translate a
-few strings directly.
+Use a separate worker per locale when parallel execution is authorized. The native
+submission queue orders writes per catalog. After a conflict, read the current
+destination and source before retrying. Never overwrite another worker's draft
+automatically. Use the full response for review tokens.
 
 Submission refuses these mistakes in strings with arguments:
 

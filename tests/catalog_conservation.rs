@@ -197,3 +197,22 @@ fn catalog_schema_accepts_omitted_should_translate_with_true_default() {
     );
     assert!(!validator.is_valid(&serde_json::json!({"strings":{},"version":"1.0"})));
 }
+
+#[test]
+fn rejects_duplicate_device_category_after_json_unescaping() {
+    let input = r#"{"sourceLanguage":"en","strings":{"s":{"localizations":{"fr":{"variations":{"device":{"ipad":{},"ipad":{}}}}}}},"version":"1.0"}"#;
+    let input = input.replacen("ipad", r"ip\u0061d", 1);
+    assert!(
+        matches!(parse(&input),Err(xcstrings_mcp::XcStringsError::JsonParse(message))
+        if message.contains("duplicate JSON member 'ipad'"))
+    );
+}
+
+#[test]
+fn unknown_device_and_exact_decimal_survive_streaming() {
+    let input = r#"{"sourceLanguage":"en","strings":{"s":{"localizations":{"fr":{"variations":{"device":{"future-device":{"scale":123456789012345678901234.56789}}}}}}},"version":"1.0"}"#;
+    assert_eq!(
+        serde_json::to_string(&parse(input).unwrap()).unwrap(),
+        input
+    );
+}

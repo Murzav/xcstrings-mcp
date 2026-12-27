@@ -26,6 +26,13 @@ use crate::{
 fn invalid(code: &str, message: impl std::fmt::Display) -> XcStringsError {
     XcStringsError::InvalidFormat(format!("{code}: {message}"))
 }
+pub(crate) fn validate_inputs(
+    identity_text: &str,
+    document: &crate::model::workflow::WorkflowDocument,
+) -> Result<(), XcStringsError> {
+    identity(identity_text)?;
+    document::validate(document)
+}
 fn identity(value: &str) -> Result<(), XcStringsError> {
     if value.is_empty() {
         Err(invalid(

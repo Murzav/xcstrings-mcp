@@ -63,3 +63,6 @@ codegen-units = 1
 
 [package.metadata.binstall]
 pkg-url = "{ repo }/releases/download/v{ version }/{ name }-{ target }{ archive-suffix }"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+mimalloc = "3.7.3"

@@ -7,7 +7,7 @@ use tracing::info;
 use crate::error::XcStringsError;
 
 use super::atomic_write::{self, ExpectedContent};
-use super::{FilePrecondition, FileStore, legacy_files};
+use super::{FilePrecondition, FileStore, SubmissionQueue, legacy_files};
 
 pub struct FsFileStore {
     max_file_size: u64,
@@ -91,10 +91,6 @@ impl FsFileStore {
         Ok(canonical)
     }
 
-    fn strip_bom(content: &str) -> &str {
-        content.strip_prefix('\u{feff}').unwrap_or(content)
-    }
-
     fn conditional_identity(&self, path: &Path) -> Result<PathBuf, XcStringsError> {
         let canonical = self.validate_path(path)?;
         if path.extension().and_then(|value| value.to_str()) == Some("xcstrings") {
@@ -141,6 +137,9 @@ fn reject_reserved_sidecar(path: &Path) -> Result<(), XcStringsError> {
 }
 
 impl FileStore for FsFileStore {
+    fn submission_queue(&self, path: &Path) -> Result<Option<SubmissionQueue>, XcStringsError> {
+        Ok(Some(SubmissionQueue(self.validate_path(path)?)))
+    }
     fn file_identity(&self, path: &Path) -> Result<PathBuf, XcStringsError> {
         self.validate_path(path)
     }
@@ -161,8 +160,11 @@ impl FileStore for FsFileStore {
             });
         }
 
-        let content = fs::read_to_string(&canonical)?;
-        Ok(Self::strip_bom(&content).to_string())
+        let mut content = fs::read_to_string(&canonical)?;
+        if content.starts_with('\u{feff}') {
+            content.drain(..3);
+        }
+        Ok(content)
     }
 
     fn read_bytes(&self, path: &Path) -> Result<Vec<u8>, XcStringsError> {
